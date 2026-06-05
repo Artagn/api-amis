@@ -1,29 +1,32 @@
 import axios from 'axios';
 import { getDb, updateDb } from './db.js';
 
+// --- IN-MEMORY CACHE FOR FAST-PATH ---
+let cachedToken = null;
+let cachedTokenExpiredTicks = 0;
+
 let activeRefreshPromise = null;
 
-// Convert JS Date to .NET Ticks
-function getDotNetTicks(date = new Date()) {
+// Convert JS Date to .NET Ticks (10,000 ticks per millisecond)
+export function getDotNetTicks(date = new Date()) {
   const epochTicks = 621355968000000000; // Ticks from 0001-01-01 to 1970-01-01
   const ticksPerMs = 10000;
   return epochTicks + date.getTime() * ticksPerMs;
 }
 
-// Get correct API Base URL depending on environment setting
 function getBaseUrl(env) {
   return env === 'prod' ? 'https://actapp.misa.vn' : 'https://testactapp.misa.vn';
 }
 
-// Perform MISA Connect to acquire token
-async function performConnect(config) {
+// Perform MISA Connect (to export for tests/mocks, let's keep it local or exportable)
+export async function performConnect(config) {
   if (!config.access_code || !config.org_company_code) {
     throw new Error('MISA connection credentials are not configured.');
   }
 
   const url = `${getBaseUrl(config.env)}/api/oauth/actopen/connect`;
   const payload = {
-    app_id: config.app_id || '', // Fallback to user AppID if empty
+    app_id: config.app_id || '',
     access_code: config.access_code,
     org_company_code: config.org_company_code
   };
@@ -45,21 +48,21 @@ async function performConnect(config) {
     db.auth.expired_time_ticks = tokenData.expired_time_ticks;
   });
 
-  console.log('[MISA Client] Token successfully retrieved and cached.');
+  console.log('[MISA Client] Token successfully retrieved and cached in DB.');
   return tokenData.access_token;
 }
 
 // Get cached access token, or trigger a single-flight refresh if expired
-export async function getAccessToken() {
-  const db = await getDb();
+// Optimized fast-path checks memory synchronously to avoid race condition of async read
+export function getAccessToken() {
   const currentTicks = getDotNetTicks(new Date(Date.now() + 5 * 60 * 1000)); // 5 mins buffer
 
-  // If token is valid, return it
-  if (db.auth.access_token && db.auth.expired_time_ticks > currentTicks) {
-    return db.auth.access_token;
+  // Fast path: Synchronous check in-memory cache
+  if (cachedToken && cachedTokenExpiredTicks > currentTicks) {
+    return Promise.resolve(cachedToken);
   }
 
-  // If already refreshing, return the running promise
+  // If already refreshing, return the running promise immediately (prevent race condition)
   if (activeRefreshPromise) {
     console.log('[MISA Client] Awaiting active single-flight token refresh...');
     return activeRefreshPromise;
@@ -68,19 +71,32 @@ export async function getAccessToken() {
   // Create new single-flight refresh promise
   activeRefreshPromise = (async () => {
     try {
-      const token = await performConnect(db.config);
+      const db = await getDb();
+      // Re-check database token in case another process loaded it
+      if (db.auth.access_token && db.auth.expired_time_ticks > currentTicks) {
+        cachedToken = db.auth.access_token;
+        cachedTokenExpiredTicks = db.auth.expired_time_ticks;
+        return cachedToken;
+      }
+
+      // Perform fresh connection
+      const freshToken = await performConnect(db.config);
+      
+      // Update memory cache
+      const updatedDb = await getDb();
+      cachedToken = freshToken;
+      cachedTokenExpiredTicks = updatedDb.auth.expired_time_ticks;
+      
+      return freshToken;
+    } finally {
       activeRefreshPromise = null;
-      return token;
-    } catch (error) {
-      activeRefreshPromise = null;
-      throw error;
     }
   })();
 
   return activeRefreshPromise;
 }
 
-// Fetch all customers (automatic pagination loop)
+// Fetch all customers (automatic pagination loop with infinite guard)
 export async function getCustomers() {
   const db = await getDb();
   const token = await getAccessToken();
@@ -90,10 +106,18 @@ export async function getCustomers() {
   let skip = 0;
   const take = 100;
   let hasMore = true;
+  let pageCount = 0;
+  const MAX_PAGES = 100; // Guard for infinite loop (max 10,000 customers)
 
   console.log('[MISA Client] Fetching customers...');
 
   while (hasMore) {
+    pageCount++;
+    if (pageCount > MAX_PAGES) {
+      console.warn(`[MISA Client] Infinite loop guard triggered! Stopped at ${MAX_PAGES} pages.`);
+      break;
+    }
+
     const payload = {
       data_type: 1, // 1: Đối tượng (account_object)
       branch_id: null,
@@ -118,7 +142,7 @@ export async function getCustomers() {
     const pageCustomers = dataList.filter(item => item.is_customer === true);
     customers.push(...pageCustomers);
 
-    console.log(`[MISA Client] Fetched page (skip: ${skip}, fetched: ${dataList.length}, customers: ${pageCustomers.length})`);
+    console.log(`[MISA Client] Customers page ${pageCount} (skip: ${skip}, fetched: ${dataList.length}, customers: ${pageCustomers.length})`);
 
     if (dataList.length < take) {
       hasMore = false;
@@ -131,7 +155,7 @@ export async function getCustomers() {
   return customers;
 }
 
-// Fetch all inventory items combined with stock levels (automatic pagination loops)
+// Fetch all inventory items combined with stock levels (with page loop guards)
 export async function getInventory() {
   const db = await getDb();
   const token = await getAccessToken();
@@ -142,11 +166,19 @@ export async function getInventory() {
   let skip = 0;
   const take = 100;
   let hasMore = true;
+  let pageCount = 0;
+  const MAX_PAGES = 100; // Guard for infinite loop
 
   console.log('[MISA Client] Fetching inventory items...');
 
   const itemUrl = `${baseUrl}/apir/sync/actopen/get_dictionary`;
   while (hasMore) {
+    pageCount++;
+    if (pageCount > MAX_PAGES) {
+      console.warn(`[MISA Client] Infinite loop guard triggered on inventory! Stopped at ${MAX_PAGES} pages.`);
+      break;
+    }
+
     const payload = {
       data_type: 2, // 2: Vật tư (inventory_item)
       branch_id: null,
@@ -179,10 +211,17 @@ export async function getInventory() {
   let balances = [];
   skip = 0;
   hasMore = true;
+  pageCount = 0;
   console.log('[MISA Client] Fetching stock balances...');
 
   const balanceUrl = `${baseUrl}/apir/sync/actopen/get_list_inventory_balance`;
   while (hasMore) {
+    pageCount++;
+    if (pageCount > MAX_PAGES) {
+      console.warn(`[MISA Client] Infinite loop guard triggered on stock balances! Stopped at ${MAX_PAGES} pages.`);
+      break;
+    }
+
     const payload = {
       app_id: db.config.app_id || '',
       org_company_code: db.config.org_company_code,
@@ -215,7 +254,6 @@ export async function getInventory() {
   // 3. Merge stock balances into inventory items
   const balanceMap = {};
   balances.forEach(bal => {
-    // Accumulate quantity if same item is in multiple stocks/lots
     if (!balanceMap[bal.inventory_item_id]) {
       balanceMap[bal.inventory_item_id] = 0;
     }
@@ -249,7 +287,6 @@ export async function syncOrderToMisa(order) {
   // Map detail lines
   const detail = order.items.map((item, index) => {
     const lineTotal = item.quantity * item.price;
-    // Map item discount rate/amount (default to 0 if not provided)
     const discountRate = item.discount_rate || 0;
     const discountAmount = item.discount_amount || (lineTotal * (discountRate / 100));
     const finalAmount = lineTotal - discountAmount;
@@ -280,12 +317,10 @@ export async function syncOrderToMisa(order) {
     };
   });
 
-  // Calculate header levels
   const totalSaleAmount = detail.reduce((sum, line) => sum + (line.quantity * line.unit_price), 0);
   const totalDiscountAmount = detail.reduce((sum, line) => sum + line.discount_amount, 0);
   const totalAmount = totalSaleAmount - totalDiscountAmount;
 
-  // Set up sa_order voucher payload
   const voucher = {
     voucher_type: 20, // 20: Đơn đặt hàng (sa_order)
     is_get_new_id: true,
@@ -327,7 +362,6 @@ export async function syncOrderToMisa(order) {
     throw new Error(`Sync failed: ${response.data?.ErrorMessage || 'Unknown error'}`);
   }
 
-  // Parse result to get MISA reference ID if returned
   let misaRefId = null;
   try {
     const dataObj = JSON.parse(response.data.Data);
@@ -343,4 +377,10 @@ export async function syncOrderToMisa(order) {
     success: true,
     misa_refid: misaRefId
   };
+}
+
+// Reset memory cache (for test purpose only)
+export function resetTokenCache() {
+  cachedToken = null;
+  cachedTokenExpiredTicks = 0;
 }
