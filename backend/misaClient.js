@@ -1,9 +1,12 @@
 import axios from 'axios';
-import { getDb, updateDb } from './db.js';
-
-// --- IN-MEMORY CACHE FOR FAST-PATH ---
-let cachedToken = null;
-let cachedTokenExpiredTicks = 0;
+import { 
+  getDb, 
+  updateDb, 
+  cachedToken, 
+  cachedTokenExpiredTicks, 
+  updateTokenCache, 
+  invalidateTokenCache 
+} from './db.js';
 
 let activeRefreshPromise = null;
 
@@ -18,7 +21,7 @@ function getBaseUrl(env) {
   return env === 'prod' ? 'https://actapp.misa.vn' : 'https://testactapp.misa.vn';
 }
 
-// Perform MISA Connect (to export for tests/mocks, let's keep it local or exportable)
+// Perform MISA Connect, saving to DB and returning token details
 export async function performConnect(config) {
   if (!config.access_code || !config.org_company_code) {
     throw new Error('MISA connection credentials are not configured.');
@@ -49,11 +52,14 @@ export async function performConnect(config) {
   });
 
   console.log('[MISA Client] Token successfully retrieved and cached in DB.');
-  return tokenData.access_token;
+  
+  return {
+    token: tokenData.access_token,
+    expiredTicks: tokenData.expired_time_ticks
+  };
 }
 
 // Get cached access token, or trigger a single-flight refresh if expired
-// Optimized fast-path checks memory synchronously to avoid race condition of async read
 export function getAccessToken() {
   const currentTicks = getDotNetTicks(new Date(Date.now() + 5 * 60 * 1000)); // 5 mins buffer
 
@@ -74,20 +80,17 @@ export function getAccessToken() {
       const db = await getDb();
       // Re-check database token in case another process loaded it
       if (db.auth.access_token && db.auth.expired_time_ticks > currentTicks) {
-        cachedToken = db.auth.access_token;
-        cachedTokenExpiredTicks = db.auth.expired_time_ticks;
-        return cachedToken;
+        updateTokenCache(db.auth.access_token, db.auth.expired_time_ticks);
+        return db.auth.access_token;
       }
 
       // Perform fresh connection
-      const freshToken = await performConnect(db.config);
+      const result = await performConnect(db.config);
       
-      // Update memory cache
-      const updatedDb = await getDb();
-      cachedToken = freshToken;
-      cachedTokenExpiredTicks = updatedDb.auth.expired_time_ticks;
+      // Update memory cache directly from connect output
+      updateTokenCache(result.token, result.expiredTicks);
       
-      return freshToken;
+      return result.token;
     } finally {
       activeRefreshPromise = null;
     }
@@ -377,10 +380,4 @@ export async function syncOrderToMisa(order) {
     success: true,
     misa_refid: misaRefId
   };
-}
-
-// Reset memory cache (for test purpose only)
-export function resetTokenCache() {
-  cachedToken = null;
-  cachedTokenExpiredTicks = 0;
 }

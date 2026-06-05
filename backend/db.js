@@ -8,6 +8,21 @@ dotenv.config();
 const DB_FILE = path.resolve('crm_db.json');
 const ENV_FILE = path.resolve('.env');
 
+// --- IN-MEMORY TOKEN CACHE VARIABLES (Managed here to avoid ES Module circular imports) ---
+export let cachedToken = null;
+export let cachedTokenExpiredTicks = 0;
+
+export function updateTokenCache(token, ticks) {
+  cachedToken = token;
+  cachedTokenExpiredTicks = ticks;
+}
+
+export function invalidateTokenCache() {
+  cachedToken = null;
+  cachedTokenExpiredTicks = 0;
+  console.log('[Token Cache] Memory token cache has been invalidated.');
+}
+
 // --- AES-256-GCM CRYPTO SECTION ---
 const ALGORITHM = 'aes-256-gcm';
 const IV_LENGTH = 12;
@@ -154,6 +169,8 @@ function rawRead() {
           db.auth.access_token = '';
           db.auth.expired_time = '';
           db.auth.expired_time_ticks = 0;
+          // Invalidate RAM cache since database token is unreadable/wiped
+          invalidateTokenCache();
         } else {
           db.auth.access_token = decryptedToken;
         }
@@ -183,7 +200,6 @@ export async function saveDb(data) {
   });
 }
 
-// Internal raw write (no lock, used inside lock-wrapper)
 async function rawWrite(data) {
   try {
     const dbCopy = JSON.parse(JSON.stringify(data));
@@ -207,7 +223,6 @@ async function rawWrite(data) {
   }
 }
 
-// Transactional update: read, modify, and write in one atomic locked block
 export async function updateDb(updateFn) {
   return dbLock.run(async () => {
     const db = rawRead();
