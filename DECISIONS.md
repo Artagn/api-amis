@@ -142,3 +142,36 @@ Khi token hết hạn và có nhiều API gọi đến MISA đồng thời (toke
 
 ### Solution
 Sử dụng mô hình Single-flight: Chỉ cho phép duy nhất một tiến trình gọi API Connect tại một thời điểm. Các yêu cầu gọi API đồng thời khác sẽ xếp hàng đợi kết quả của tiến trình đó.
+
+---
+
+## 7. Quyết định 7: Thiết kế Webhook Callback bất đồng bộ kết hợp Bảng giả lập (Simulation Panel)
+
+### Decision
+Xây dựng endpoint `POST /api/callback` để tiếp nhận phản hồi kết quả lệnh `save` bất đồng bộ từ MISA Cloud, đồng thời bổ sung Simulation Panel trên UI CRM để giả lập sự kiện kế toán duyệt xuất kho/giao hàng local nhằm đồng bộ ngược trạng thái và số lượng giao.
+- **Date:** 2026-06-05
+- **Status:** ⏳ In Progress (Execution)
+- **Impact:** Medium
+
+### Problem
+1. **Lệnh tạo đơn bất đồng bộ:** MISA AMIS Kế toán xử lý lưu chứng từ bất đồng bộ. Response khi gọi API `save` chỉ báo trạng thái tiếp nhận thành công, kết quả thật cần chờ MISA gọi về Callback URL của dự án.
+2. **Không có API Pull:** MISA không cung cấp API truy vấn đơn hàng hoặc trạng thái đơn hàng sau khi tạo, buộc phải dùng cơ chế Push (Webhook).
+3. **Giới hạn localhost:** CRM chạy cục bộ trên môi trường phát triển (`localhost`) không thể nhận webhook thực tế từ MISA Cloud nếu không cấu hình định tuyến/ngrok phức tạp. Ngoài ra, MISA chỉ gọi webhook thông báo kết quả sinh chứng từ ban đầu, không tự động đẩy thông báo khi kế toán thực hiện cập nhật số lượng giao hàng sau đó.
+
+### Solution
+- Triển khai endpoint `POST /api/callback` tại backend để nhận kết quả `save` của MISA để chuyển trạng thái đơn hàng sang `synced` và lưu `misa_refid` chính thức.
+- Tích hợp **Simulation Panel** trên UI CRM cho phép người dùng thay đổi trạng thái và số lượng giao hàng của mặt hàng để bắn webhook giả lập local đến `/api/callback` nhằm demo và cập nhật trạng thái đơn hàng một cách chân thực trên CRM.
+- Áp dụng các nguyên tắc:
+  - Cập nhật số lượng giao hàng tuyệt đối (`quantity_delivered`), tự động tính toán số lượng còn lại (`quantity_remain = quantity - quantity_delivered`).
+  - Tự động suy diễn `delivery_status` dựa trên dữ liệu các dòng sản phẩm.
+  - Sử dụng timestamp `last_callback_at` để bảo đảm tính tuần tự và loại bỏ gói tin cũ.
+
+### Trade-offs
+**Pros:**
+- ✅ Giải quyết đúng bản chất bất đồng bộ của MISA AMIS Kế toán Cloud.
+- ✅ Cho phép kiểm thử local luồng đồng bộ ngược cực kỳ dễ dàng nhờ Simulation Panel mà không cần ngrok/tên miền công khai.
+- ✅ Logic cập nhật tuyệt đối giúp bảo đảm tính an toàn dữ liệu (idempotency).
+
+**Cons:**
+- ❌ Đồng bộ ngược thực tế (số lượng xuất kho) trên môi trường Production sẽ tạm thời là thủ công/mô phỏng cho tới khi MISA bổ sung Webhook tương ứng.
+

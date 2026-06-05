@@ -189,8 +189,31 @@ Cơ sở dữ liệu cục bộ lưu trữ thông tin dưới cấu trúc sau:
       "order_code": "DH-0001",
       "customer_id": "misa-customer-id",
       "customer_name": "Nguyễn Văn A",
+      "customer_code": "KH001",
       "order_date": "2026-06-05",
       "total_amount": 1500000,
+      
+      // Các trường Header mới
+      "delivery_date": "2026-06-10",
+      "employee_id": "misa-employee-id",
+      "employee_code": "NV001",
+      "employee_name": "Trần Văn B",
+      "payment_term_id": "misa-payment-term-id",
+      "payment_term_code": "CK",
+      "payment_term_name": "Chuyển khoản 30 ngày",
+      "due_day": 30,
+      "journal_memo": "Xuất đơn hàng mẫu",
+      "receiver": "Nguyễn Thị C",
+      
+      // Các trường trạng thái đồng bộ & đồng bộ ngược
+      "sync_status": "synced", // "pending", "synced", "failed"
+      "sync_error": "",
+      "synced_at": "2026-06-05T07:46:31.299Z",
+      "misa_refid": "misa-ref-uuid",
+      "order_status": 1, // 0: Chưa thực hiện, 1: Đang thực hiện, 2: Hoàn thành, 3: Đã hủy
+      "delivery_status": 1, // 0: Chưa giao, 1: Đang giao, 2: Đã giao đủ
+      "last_callback_at": "2026-06-05T07:55:00.000Z",
+      
       "items": [
         {
           "item_id": "misa-item-id",
@@ -199,12 +222,19 @@ Cơ sở dữ liệu cục bộ lưu trữ thông tin dưới cấu trúc sau:
           "unit_id": "unit-id",
           "unit_name": "Hộp",
           "quantity": 10,
-          "price": 150000
+          "price": 150000,
+          "discount_rate": 10,
+          "discount_amount": 150000,
+          
+          // Các trường kho và giao hàng của sản phẩm
+          "stock_id": "misa-stock-id",
+          "stock_code": "KHO01",
+          "stock_name": "Kho hàng Hà Nội",
+          "quantity_delivered": 4,
+          "quantity_remain": 6,
+          "status": 0
         }
-      ],
-      "sync_status": "pending", // "pending", "synced", "failed"
-      "sync_error": "",
-      "synced_at": null
+      ]
     }
   ]
 }

@@ -2,7 +2,14 @@ import express from 'express';
 import cors from 'cors';
 import crypto from 'crypto';
 import { getDb, updateDb } from './db.js';
-import { getCustomers, getInventory, syncOrderToMisa } from './misaClient.js';
+import { 
+  getCustomers, 
+  getInventory, 
+  syncOrderToMisa, 
+  getEmployees, 
+  getPaymentTerms, 
+  getWarehouses 
+} from './misaClient.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -13,6 +20,9 @@ app.use(express.json());
 // In-memory cache for MISA data to make CRM snappy
 let cachedCustomers = [];
 let cachedInventory = [];
+let cachedEmployees = [];
+let cachedPaymentTerms = [];
+let cachedWarehouses = [];
 let lastSyncTime = null;
 
 // Helper to pre-fetch cache on startup
@@ -23,9 +33,12 @@ async function refreshMisaCache() {
       console.log('[Background Sync] Connection not configured. Skipping cache refresh.');
       return;
     }
-    console.log('[Background Sync] Refreshing customers and inventory caches...');
+    console.log('[Background Sync] Refreshing customers, inventory, employees, payment terms, and warehouses caches...');
     cachedCustomers = await getCustomers();
     cachedInventory = await getInventory();
+    cachedEmployees = await getEmployees();
+    cachedPaymentTerms = await getPaymentTerms();
+    cachedWarehouses = await getWarehouses();
     lastSyncTime = new Date().toISOString();
     console.log('[Background Sync] Cache refresh completed successfully.');
   } catch (error) {
@@ -126,12 +139,63 @@ app.get('/api/inventory', async (req, res) => {
   }
 });
 
+// Employees
+app.get('/api/employees', async (req, res) => {
+  try {
+    const forceReload = req.query.reload === 'true';
+    if (forceReload || cachedEmployees.length === 0) {
+      cachedEmployees = await getEmployees();
+      lastSyncTime = new Date().toISOString();
+    }
+    res.json({ success: true, data: cachedEmployees, lastSyncTime });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Payment Terms
+app.get('/api/payment-terms', async (req, res) => {
+  try {
+    const forceReload = req.query.reload === 'true';
+    if (forceReload || cachedPaymentTerms.length === 0) {
+      cachedPaymentTerms = await getPaymentTerms();
+      lastSyncTime = new Date().toISOString();
+    }
+    res.json({ success: true, data: cachedPaymentTerms, lastSyncTime });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Warehouses
+app.get('/api/warehouses', async (req, res) => {
+  try {
+    const forceReload = req.query.reload === 'true';
+    if (forceReload || cachedWarehouses.length === 0) {
+      cachedWarehouses = await getWarehouses();
+      lastSyncTime = new Date().toISOString();
+    }
+    res.json({ success: true, data: cachedWarehouses, lastSyncTime });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // 4. CRM Orders
 app.get('/api/orders', async (req, res) => {
   try {
     const db = await getDb();
-    // Return orders sorted by date descending
-    const sortedOrders = [...db.orders].sort((a, b) => new Date(b.order_date) - new Date(a.order_date));
+    // Return orders sorted by date descending with backward compatibility mapping
+    const sortedOrders = db.orders.map(order => ({
+      ...order,
+      order_status: order.order_status !== undefined ? order.order_status : 0,
+      delivery_status: order.delivery_status !== undefined ? order.delivery_status : 0,
+      items: (order.items || []).map(item => ({
+        ...item,
+        quantity_delivered: item.quantity_delivered !== undefined ? item.quantity_delivered : 0,
+        quantity_remain: item.quantity_remain !== undefined ? item.quantity_remain : item.quantity
+      }))
+    })).sort((a, b) => new Date(b.order_date) - new Date(a.order_date));
     res.json({ success: true, data: sortedOrders });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -140,7 +204,27 @@ app.get('/api/orders', async (req, res) => {
 
 app.post('/api/orders', async (req, res) => {
   try {
-    const { order_code, customer_id, customer_name, customer_code, order_date, items, syncImmediately } = req.body;
+    const { 
+      order_code, 
+      customer_id, 
+      customer_name, 
+      customer_code, 
+      order_date, 
+      items, 
+      syncImmediately,
+      
+      // New fields from request body
+      delivery_date,
+      employee_id,
+      employee_code,
+      employee_name,
+      payment_term_id,
+      payment_term_code,
+      payment_term_name,
+      due_day,
+      journal_memo,
+      receiver
+    } = req.body;
     
     if (!order_code || !customer_id || !items || items.length === 0) {
       return res.status(400).json({ success: false, error: 'Missing required order fields.' });
@@ -155,21 +239,48 @@ app.post('/api/orders', async (req, res) => {
       customer_code,
       order_date: order_date || new Date().toISOString().split('T')[0],
       total_amount: items.reduce((sum, item) => sum + (item.quantity * item.price) - (item.discount_amount || 0), 0),
+      
+      // New fields
+      delivery_date: delivery_date || null,
+      employee_id: employee_id || null,
+      employee_code: employee_code || null,
+      employee_name: employee_name || null,
+      payment_term_id: payment_term_id || null,
+      payment_term_code: payment_term_code || null,
+      payment_term_name: payment_term_name || null,
+      due_day: due_day ? Number(due_day) : 0,
+      journal_memo: journal_memo || '',
+      receiver: receiver || '',
+      
       items: items.map(item => ({
         item_id: item.item_id,
         item_code: item.item_code,
         item_name: item.item_name,
         unit_id: item.unit_id,
         unit_name: item.unit_name,
-        quantity: item.quantity,
-        price: item.price,
+        quantity: Number(item.quantity),
+        price: Number(item.price),
         discount_rate: item.discount_rate || 0,
-        discount_amount: item.discount_amount || 0
+        discount_amount: item.discount_amount || 0,
+        
+        // New line fields
+        stock_id: item.stock_id || null,
+        stock_code: item.stock_code || null,
+        stock_name: item.stock_name || null,
+        quantity_delivered: 0,
+        quantity_remain: Number(item.quantity),
+        status: 0
       })),
+      
       sync_status: 'pending',
       sync_error: '',
       synced_at: null,
-      misa_refid: null
+      misa_refid: null,
+      
+      // Delivery status defaults
+      order_status: 0,
+      delivery_status: 0,
+      last_callback_at: null
     };
 
     // Save order locally
@@ -250,6 +361,137 @@ app.post('/api/orders/:id/sync', async (req, res) => {
       res.json({ success: false, error: syncError.message });
     }
   } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 5. Callback Webhook Endpoint
+app.post('/api/callback', async (req, res) => {
+  try {
+    console.log('[Callback Webhook] Received payload:', JSON.stringify(req.body, null, 2));
+
+    // Optional signature checking
+    const signature = req.headers['x-misa-signature'];
+    if (signature) {
+      console.log('[Callback Webhook] Signature present:', signature);
+      // TODO: Implement strict signature validation once production secret key spec is obtained from MISA support
+    }
+
+    const { 
+      callback_type, 
+      org_refid, 
+      org_refno, 
+      misa_refid, 
+      status, 
+      error_message, 
+      timestamp, 
+      items, 
+      order_status, 
+      delivery_status 
+    } = req.body;
+
+    if (!org_refid && !org_refno) {
+      return res.status(400).json({ success: false, error: 'Missing org_refid or org_refno for order identification.' });
+    }
+
+    const payloadTime = timestamp ? new Date(timestamp).getTime() : Date.now();
+
+    await updateDb(async (db) => {
+      // Find the order (primary: org_refid, fallback: org_refno/order_code)
+      const order = db.orders.find(o => o.id === org_refid || o.order_code === org_refno || o.order_code === org_refid);
+      
+      if (!order) {
+        console.warn(`[Callback Webhook] Order not found for org_refid: ${org_refid}, org_refno: ${org_refno}`);
+        return;
+      }
+
+      // Check timestamp to prevent old updates from overwriting newer ones (Idempotency check)
+      if (order.last_callback_at) {
+        const lastTime = new Date(order.last_callback_at).getTime();
+        if (payloadTime <= lastTime) {
+          console.log(`[Callback Webhook] Ignored outdated payload (payload time: ${new Date(payloadTime).toISOString()} <= last callback time: ${new Date(lastTime).toISOString()})`);
+          return;
+        }
+      }
+
+      order.last_callback_at = new Date(payloadTime).toISOString();
+
+      if (callback_type === 'save_result') {
+        // MISA Webhook response for Save async request
+        const isSuccess = status === 'Success' || status === true;
+        if (isSuccess) {
+          order.sync_status = 'synced';
+          order.sync_error = '';
+          order.synced_at = new Date().toISOString();
+          if (misa_refid) {
+            order.misa_refid = misa_refid;
+          }
+        } else {
+          order.sync_status = 'failed';
+          order.sync_error = error_message || 'MISA Save failed (asynchronous error).';
+        }
+        console.log(`[Callback Webhook] Processed save_result for order ${order.order_code}. sync_status: ${order.sync_status}`);
+      } else if (callback_type === 'delivery_sim') {
+        // Simulation webhook for Delivery/Status updates
+        if (order_status !== undefined) {
+          order.order_status = Number(order_status);
+        }
+        
+        // Update item line quantities and statuses
+        if (items && Array.isArray(items)) {
+          items.forEach(simItem => {
+            const lineItem = order.items.find(i => i.item_id === simItem.item_id || i.item_code === simItem.item_code);
+            if (lineItem) {
+              if (simItem.quantity_delivered !== undefined) {
+                lineItem.quantity_delivered = Number(simItem.quantity_delivered);
+                lineItem.quantity_remain = Math.max(0, lineItem.quantity - lineItem.quantity_delivered);
+              }
+              if (simItem.status !== undefined) {
+                lineItem.status = Number(simItem.status);
+              }
+            }
+          });
+        }
+
+        // Automatic derive delivery_status
+        const totalItems = order.items.length;
+        const fullyDeliveredItems = order.items.filter(i => (i.quantity_delivered || 0) >= i.quantity).length;
+        const nonDeliveredItems = order.items.filter(i => (i.quantity_delivered || 0) === 0).length;
+
+        if (fullyDeliveredItems === totalItems) {
+          order.delivery_status = 2; // Đã giao đủ
+          order.order_status = 2; // Hoàn thành
+        } else if (nonDeliveredItems === totalItems) {
+          order.delivery_status = 0; // Chưa giao
+          // keep order_status as set, or reset if it was completed
+          if (order.order_status === 2) order.order_status = 1;
+        } else {
+          order.delivery_status = 1; // Đang giao
+          order.order_status = 1; // Đang thực hiện
+        }
+
+        console.log(`[Callback Webhook] Processed delivery_sim for order ${order.order_code}. Derived delivery_status: ${order.delivery_status}, order_status: ${order.order_status}`);
+      } else {
+        // Fallback for default MISA webhook if type is not provided but looks like a save result
+        const isSuccess = status === 'Success' || status === true || !!misa_refid;
+        if (isSuccess) {
+          order.sync_status = 'synced';
+          order.sync_error = '';
+          order.synced_at = new Date().toISOString();
+          if (misa_refid) {
+            order.misa_refid = misa_refid;
+          }
+        } else {
+          order.sync_status = 'failed';
+          order.sync_error = error_message || 'MISA Callback failed.';
+        }
+        console.log(`[Callback Webhook] Processed default callback for order ${order.order_code}. sync_status: ${order.sync_status}`);
+      }
+    });
+
+    res.json({ success: true, message: 'Callback processed successfully.' });
+  } catch (error) {
+    console.error('[Callback Webhook] Error processing callback:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });

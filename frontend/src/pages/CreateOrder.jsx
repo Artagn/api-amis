@@ -7,20 +7,32 @@ function CreateOrder({ setCurrentPage }) {
   // Master lists loaded from MISA
   const [customers, setCustomers] = useState([]);
   const [inventory, setInventory] = useState([]);
+  const [employees, setEmployees] = useState([]);
+  const [paymentTerms, setPaymentTerms] = useState([]);
+  const [warehouses, setWarehouses] = useState([]);
+  
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   
   // Order state
   const [orderCode, setOrderCode] = useState('');
-  const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [orderDate, setOrderDate] = useState(new Date().toISOString().split('T')[0]);
+  const [deliveryDate, setDeliveryDate] = useState('');
+  
+  const [selectedCustomerId, setSelectedCustomerId] = useState('');
+  const [receiver, setReceiver] = useState('');
+  const [journalMemo, setJournalMemo] = useState('');
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
+  const [selectedPaymentTermId, setSelectedPaymentTermId] = useState('');
+  const [dueDay, setDueDay] = useState(0);
+
   const [orderItems, setOrderItems] = useState([
-    { item_id: '', quantity: 1, price: 0, discount_type: 'none', discount_value: 0 }
+    { item_id: '', stock_id: '', quantity: 1, price: 0, discount_type: 'none', discount_value: 0 }
   ]);
   const [syncImmediately, setSyncImmediately] = useState(true);
 
-  // Load fresh customers and inventory on mount
+  // Load fresh master lists on mount
   useEffect(() => {
     // Generate default order code
     const dateStr = new Date().toISOString().slice(2,10).replace(/-/g, '');
@@ -29,6 +41,16 @@ function CreateOrder({ setCurrentPage }) {
     
     loadMasterData();
   }, []);
+
+  // When payment term changes, set the default due days
+  useEffect(() => {
+    if (selectedPaymentTermId) {
+      const selectedTerm = paymentTerms.find(p => p.payment_term_id === selectedPaymentTermId);
+      if (selectedTerm && selectedTerm.due_day !== undefined) {
+        setDueDay(selectedTerm.due_day);
+      }
+    }
+  }, [selectedPaymentTermId, paymentTerms]);
 
   const loadMasterData = async () => {
     setLoading(true);
@@ -41,11 +63,24 @@ function CreateOrder({ setCurrentPage }) {
       const invRes = await fetch(`${BACKEND_URL}/inventory?reload=true`);
       const invData = await invRes.json();
       
+      // Fetch employees, payment terms, warehouses
+      const empRes = await fetch(`${BACKEND_URL}/employees`);
+      const empData = await empRes.json();
+      
+      const ptRes = await fetch(`${BACKEND_URL}/payment-terms`);
+      const ptData = await ptRes.json();
+      
+      const whRes = await fetch(`${BACKEND_URL}/warehouses`);
+      const whData = await whRes.json();
+      
       if (custData.success) setCustomers(custData.data);
       if (invData.success) setInventory(invData.data);
+      if (empData.success) setEmployees(empData.data);
+      if (ptData.success) setPaymentTerms(ptData.data);
+      if (whData.success) setWarehouses(whData.data);
       
       if (!custData.success || !invData.success) {
-        setError('Không thể lấy danh mục từ MISA. Vui lòng cấu hình kết nối trong Cài đặt.');
+        setError('Không thể lấy đầy đủ danh mục từ MISA. Vui lòng cấu hình kết nối trong Cài đặt.');
       }
     } catch (err) {
       console.error(err);
@@ -56,7 +91,7 @@ function CreateOrder({ setCurrentPage }) {
   };
 
   const handleAddItem = () => {
-    setOrderItems([...orderItems, { item_id: '', quantity: 1, price: 0, discount_type: 'none', discount_value: 0 }]);
+    setOrderItems([...orderItems, { item_id: '', stock_id: '', quantity: 1, price: 0, discount_type: 'none', discount_value: 0 }]);
   };
 
   const handleRemoveItem = (index) => {
@@ -132,10 +167,13 @@ function CreateOrder({ setCurrentPage }) {
     setError('');
 
     const customer = customers.find(c => c.account_object_id === selectedCustomerId);
+    const employee = employees.find(e => e.account_object_id === selectedEmployeeId) || {};
+    const paymentTerm = paymentTerms.find(p => p.payment_term_id === selectedPaymentTermId) || {};
     
     // Map items for database & API payload
     const itemsPayload = orderItems.map(item => {
       const info = getItemDetails(item.item_id);
+      const wh = warehouses.find(w => w.stock_id === item.stock_id) || {};
       const subtotal = item.quantity * item.price;
       let discountAmount = 0;
       let discountRate = 0;
@@ -157,7 +195,12 @@ function CreateOrder({ setCurrentPage }) {
         quantity: Number(item.quantity),
         price: Number(item.price),
         discount_rate: discountRate,
-        discount_amount: discountAmount
+        discount_amount: discountAmount,
+        
+        // Stock mapping
+        stock_id: item.stock_id || null,
+        stock_code: wh.stock_code || null,
+        stock_name: wh.stock_name || null
       };
     });
 
@@ -168,7 +211,19 @@ function CreateOrder({ setCurrentPage }) {
       customer_code: customer.account_object_code,
       order_date: orderDate,
       items: itemsPayload,
-      syncImmediately
+      syncImmediately,
+      
+      // New header fields
+      delivery_date: deliveryDate || null,
+      employee_id: selectedEmployeeId || null,
+      employee_code: employee.account_object_code || null,
+      employee_name: employee.account_object_name || null,
+      payment_term_id: selectedPaymentTermId || null,
+      payment_term_code: paymentTerm.payment_term_code || null,
+      payment_term_name: paymentTerm.payment_term_name || null,
+      due_day: Number(dueDay) || 0,
+      journal_memo: journalMemo || '',
+      receiver: receiver || ''
     };
 
     try {
@@ -183,7 +238,7 @@ function CreateOrder({ setCurrentPage }) {
         if (syncImmediately && resData.data.sync_status === 'failed') {
           alert(`Đã lưu đơn hàng cục bộ nhưng đồng bộ MISA thất bại:\n${resData.data.sync_error}`);
         } else if (syncImmediately) {
-          alert('Đơn hàng đã được lưu và đồng bộ thành công sang MISA!');
+          alert('Đơn hàng đã được gửi yêu cầu lưu và đồng bộ thành công sang MISA!');
         } else {
           alert('Đơn hàng đã được lưu cục bộ thành công.');
         }
@@ -211,6 +266,8 @@ function CreateOrder({ setCurrentPage }) {
     );
   }
 
+  const selectedCustomerInfo = customers.find(c => c.account_object_id === selectedCustomerId);
+
   return (
     <div className="create-order-container">
       {/* Header navigations */}
@@ -220,7 +277,7 @@ function CreateOrder({ setCurrentPage }) {
         </button>
         <div>
           <h1 style={{ fontSize: '28px' }}>Lập Đơn Đặt Hàng</h1>
-          <p style={{ color: '#94a3b8', fontSize: '14px' }}>Tạo đơn đặt hàng mới kết nối trực tiếp khách hàng & hàng hóa của AMIS.</p>
+          <p style={{ color: '#94a3b8', fontSize: '14px' }}>Tạo đơn đặt hàng mới kết nối trực tiếp khách hàng, nhân viên & kho của AMIS.</p>
         </div>
       </div>
 
@@ -232,38 +289,90 @@ function CreateOrder({ setCurrentPage }) {
 
       <form onSubmit={handleSubmit}>
         <div className="grid-cols-2" style={{ marginBottom: '24px' }}>
-          {/* Column 1: Order Metadata */}
+          {/* Column 1: Order Metadata & Employee */}
           <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <h3 style={{ fontSize: '16px', borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: '10px' }}>Thông tin đơn hàng</h3>
             
-            <div className="form-group">
-              <label className="form-label">Mã đơn đặt hàng</label>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Số đơn đặt hàng</label>
+                <input 
+                  type="text" 
+                  className="form-control" 
+                  value={orderCode} 
+                  onChange={(e) => setOrderCode(e.target.value)} 
+                  required 
+                />
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Ngày đơn hàng</label>
+                <input 
+                  type="date" 
+                  className="form-control" 
+                  value={orderDate} 
+                  onChange={(e) => setOrderDate(e.target.value)} 
+                  required 
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Hạn giao hàng</label>
+                <input 
+                  type="date" 
+                  className="form-control" 
+                  value={deliveryDate} 
+                  onChange={(e) => setDeliveryDate(e.target.value)} 
+                />
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Nhân viên bán hàng</label>
+                <select 
+                  className="form-control form-select" 
+                  value={selectedEmployeeId} 
+                  onChange={(e) => setSelectedEmployeeId(e.target.value)}
+                >
+                  <option value="">-- Chọn nhân viên --</option>
+                  {employees.map(e => (
+                    <option key={e.account_object_id} value={e.account_object_id}>
+                      {e.account_object_name} ({e.account_object_code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label className="form-label">Người nhận hàng</label>
               <input 
                 type="text" 
                 className="form-control" 
-                value={orderCode} 
-                onChange={(e) => setOrderCode(e.target.value)} 
-                required 
+                placeholder="Tên người nhận hàng"
+                value={receiver} 
+                onChange={(e) => setReceiver(e.target.value)} 
               />
             </div>
 
-            <div className="form-group">
-              <label className="form-label">Ngày đặt hàng</label>
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label className="form-label">Diễn giải</label>
               <input 
-                type="date" 
+                type="text" 
                 className="form-control" 
-                value={orderDate} 
-                onChange={(e) => setOrderDate(e.target.value)} 
-                required 
+                placeholder="Nhập nội dung diễn giải..."
+                value={journalMemo} 
+                onChange={(e) => setJournalMemo(e.target.value)} 
               />
             </div>
           </div>
 
-          {/* Column 2: Customer Select */}
+          {/* Column 2: Customer & Payment Terms */}
           <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <h3 style={{ fontSize: '16px', borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: '10px' }}>Khách hàng (AMIS)</h3>
+            <h3 style={{ fontSize: '16px', borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: '10px' }}>Khách hàng & Thanh toán</h3>
             
-            <div className="form-group">
+            <div className="form-group" style={{ marginBottom: 0 }}>
               <label className="form-label">Chọn khách hàng</label>
               <select 
                 className="form-control form-select" 
@@ -274,7 +383,7 @@ function CreateOrder({ setCurrentPage }) {
                 <option value="">-- Chọn khách hàng --</option>
                 {customers.map(c => (
                   <option key={c.account_object_id} value={c.account_object_id}>
-                    {c.account_object_name} ({c.account_object_code})
+                    {c.account_object_code} - {c.account_object_name}
                   </option>
                 ))}
               </select>
@@ -286,7 +395,7 @@ function CreateOrder({ setCurrentPage }) {
                   background: 'rgba(255,255,255,0.02)', 
                   border: '1px solid rgba(255,255,255,0.04)',
                   borderRadius: '12px',
-                  padding: '16px',
+                  padding: '12px 16px',
                   fontSize: '13px',
                   color: '#94a3b8',
                   display: 'flex',
@@ -294,11 +403,40 @@ function CreateOrder({ setCurrentPage }) {
                   gap: '4px'
                 }}
               >
-                <div><strong>MST:</strong> {customers.find(c => c.account_object_id === selectedCustomerId)?.company_tax_code || 'Chưa cung cấp'}</div>
-                <div><strong>Địa chỉ:</strong> {customers.find(c => c.account_object_id === selectedCustomerId)?.address || 'Chưa cung cấp'}</div>
-                <div><strong>ĐT:</strong> {customers.find(c => c.account_object_id === selectedCustomerId)?.mobile || 'Chưa cung cấp'}</div>
+                <div><strong>Tên khách hàng:</strong> {selectedCustomerInfo?.account_object_name}</div>
+                <div><strong>MST:</strong> {selectedCustomerInfo?.company_tax_code || 'Chưa cung cấp'}</div>
+                <div><strong>Địa chỉ:</strong> {selectedCustomerInfo?.address || 'Chưa cung cấp'}</div>
               </div>
             )}
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: '16px', marginTop: 'auto' }}>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Điều khoản thanh toán</label>
+                <select 
+                  className="form-control form-select" 
+                  value={selectedPaymentTermId} 
+                  onChange={(e) => setSelectedPaymentTermId(e.target.value)}
+                >
+                  <option value="">-- Chọn điều khoản --</option>
+                  {paymentTerms.map(p => (
+                    <option key={p.payment_term_id} value={p.payment_term_id}>
+                      {p.payment_term_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Số ngày được nợ</label>
+                <input 
+                  type="number" 
+                  min="0"
+                  className="form-control" 
+                  value={dueDay} 
+                  onChange={(e) => setDueDay(Number(e.target.value))} 
+                />
+              </div>
+            </div>
           </div>
         </div>
 
@@ -321,11 +459,12 @@ function CreateOrder({ setCurrentPage }) {
                     background: 'rgba(255,255,255,0.01)',
                     padding: '16px',
                     borderRadius: '12px',
-                    border: '1px solid rgba(255,255,255,0.03)'
+                    border: '1px solid rgba(255,255,255,0.03)',
+                    flexWrap: 'wrap'
                   }}
                 >
                   {/* Select Item */}
-                  <div className="form-group" style={{ flex: 3, marginBottom: 0 }}>
+                  <div className="form-group" style={{ flex: '3 1 200px', marginBottom: 0 }}>
                     <label className="form-label">Sản phẩm</label>
                     <select 
                       className="form-control form-select"
@@ -336,19 +475,37 @@ function CreateOrder({ setCurrentPage }) {
                       <option value="">-- Chọn sản phẩm --</option>
                       {inventory.map(inv => (
                         <option key={inv.inventory_item_id} value={inv.inventory_item_id}>
-                          {inv.inventory_item_name} ({inv.inventory_item_code})
+                          {inv.inventory_item_code} - {inv.inventory_item_name}
                         </option>
                       ))}
                     </select>
                     {item.item_id && (
-                      <span style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>
-                        Tồn thực tế trên AMIS: <strong style={{ color: itemInfo.quantity_balance <= 0 ? '#ef4444' : '#10b981' }}>{itemInfo.quantity_balance || 0}</strong> {itemInfo.unit_name}
+                      <span style={{ fontSize: '11px', color: '#64748b', marginTop: '4px', display: 'block' }}>
+                        DVT: <strong>{itemInfo.unit_name}</strong> | Tồn AMIS: <strong style={{ color: itemInfo.quantity_balance <= 0 ? '#ef4444' : '#10b981' }}>{itemInfo.quantity_balance || 0}</strong>
                       </span>
                     )}
                   </div>
 
+                  {/* Select Warehouse (Kho) */}
+                  <div className="form-group" style={{ flex: '2 1 140px', marginBottom: 0 }}>
+                    <label className="form-label">Kho xuất hàng</label>
+                    <select 
+                      className="form-control form-select"
+                      value={item.stock_id}
+                      onChange={(e) => handleItemChange(index, 'stock_id', e.target.value)}
+                      required
+                    >
+                      <option value="">-- Chọn kho --</option>
+                      {warehouses.map(w => (
+                        <option key={w.stock_id} value={w.stock_id}>
+                          {w.stock_code} - {w.stock_name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   {/* Quantity */}
-                  <div className="form-group" style={{ flex: 1, marginBottom: 0 }}>
+                  <div className="form-group" style={{ flex: '1 1 80px', marginBottom: 0 }}>
                     <label className="form-label">Số lượng</label>
                     <input 
                       type="number" 
@@ -360,13 +517,13 @@ function CreateOrder({ setCurrentPage }) {
                     />
                     {isLowStock && (
                       <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '10px', color: '#f59e0b', marginTop: '4px' }}>
-                        <AlertTriangle size={12} /> Vượt quá tồn kho
+                        <AlertTriangle size={12} /> Vượt tồn kho
                       </span>
                     )}
                   </div>
 
                   {/* Price */}
-                  <div className="form-group" style={{ flex: 1.5, marginBottom: 0 }}>
+                  <div className="form-group" style={{ flex: '1.5 1 120px', marginBottom: 0 }}>
                     <label className="form-label">Đơn giá</label>
                     <input 
                       type="number" 
@@ -379,7 +536,7 @@ function CreateOrder({ setCurrentPage }) {
                   </div>
 
                   {/* Discount Type */}
-                  <div className="form-group" style={{ flex: 1.2, marginBottom: 0 }}>
+                  <div className="form-group" style={{ flex: '1.2 1 100px', marginBottom: 0 }}>
                     <label className="form-label">Chiết khấu</label>
                     <select 
                       className="form-control form-select"
@@ -387,14 +544,14 @@ function CreateOrder({ setCurrentPage }) {
                       onChange={(e) => handleItemChange(index, 'discount_type', e.target.value)}
                     >
                       <option value="none">Không</option>
-                      <option value="percent">% tỉ lệ</option>
+                      <option value="percent">% tỷ lệ</option>
                       <option value="amount">Số tiền</option>
                     </select>
                   </div>
 
                   {/* Discount Value */}
                   {item.discount_type !== 'none' && (
-                    <div className="form-group" style={{ flex: 1.5, marginBottom: 0 }}>
+                    <div className="form-group" style={{ flex: '1.5 1 100px', marginBottom: 0 }}>
                       <label className="form-label">
                         {item.discount_type === 'percent' ? 'Tỉ lệ (%)' : 'Số tiền (đ)'}
                       </label>
@@ -409,7 +566,7 @@ function CreateOrder({ setCurrentPage }) {
                   )}
 
                   {/* Line total display */}
-                  <div style={{ flex: 1.5, textAlign: 'right', display: 'flex', flexDirection: 'column', gap: '8px', alignSelf: 'center' }}>
+                  <div style={{ flex: '1.5 1 120px', textAlign: 'right', display: 'flex', flexDirection: 'column', gap: '8px', alignSelf: 'center' }}>
                     <span style={{ fontSize: '12px', color: '#64748b' }}>Thành tiền</span>
                     <span style={{ fontSize: '15px', fontWeight: 600 }}>
                       {formatCurrency(calculateLineTotal(item))}
@@ -449,7 +606,9 @@ function CreateOrder({ setCurrentPage }) {
             padding: '24px', 
             display: 'flex', 
             justifyContent: 'space-between', 
-            alignItems: 'center' 
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '24px'
           }}
         >
           {/* Immediate sync checkbox */}
@@ -462,12 +621,12 @@ function CreateOrder({ setCurrentPage }) {
             />
             <div>
               <span style={{ fontSize: '14px', fontWeight: 600 }}>Tự động đồng bộ ngay sang MISA AMIS</span>
-              <p style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>Đơn hàng sẽ được chuyển trực tiếp sang hệ thống Kế toán sau khi lưu.</p>
+              <p style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>Đơn hàng sẽ được gửi trực tiếp sang hệ thống Kế toán sau khi lưu.</p>
             </div>
           </label>
 
           {/* Sum details & submits */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '32px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '32px', flexWrap: 'wrap' }}>
             <div style={{ textAlign: 'right' }}>
               <div style={{ fontSize: '13px', color: '#64748b' }}>
                 Tổng chưa CK: {formatCurrency(orderItems.reduce((sum, item) => sum + (item.quantity * item.price), 0))}

@@ -1,7 +1,20 @@
 import React, { useState, useEffect } from 'react';
-import { RefreshCw, Search, Send, AlertTriangle, CheckCircle, HelpCircle } from 'lucide-react';
+import { RefreshCw, Search, Send, AlertTriangle, CheckCircle, HelpCircle, Eye, EyeOff } from 'lucide-react';
 
 const BACKEND_URL = 'http://localhost:5000/api';
+
+const ORDER_STATUS_LABELS = {
+  0: 'Chưa thực hiện',
+  1: 'Đang thực hiện',
+  2: 'Hoàn thành',
+  3: 'Đã hủy'
+};
+
+const DELIVERY_STATUS_LABELS = {
+  0: 'Chưa giao',
+  1: 'Đang giao',
+  2: 'Đã giao đủ'
+};
 
 function Orders() {
   const [orders, setOrders] = useState([]);
@@ -10,10 +23,36 @@ function Orders() {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatus, setFilterStatus] = useState('all');
   const [error, setError] = useState('');
+  const [expandedOrderId, setExpandedOrderId] = useState(null);
+
+  // Simulation State
+  const [simOrderId, setSimOrderId] = useState('');
+  const [simCallbackType, setSimCallbackType] = useState('save_result');
+  const [simSaveStatus, setSimSaveStatus] = useState('Success');
+  const [simErrorMessage, setSimErrorMessage] = useState('');
+  const [simMisaRefId, setSimMisaRefId] = useState('');
+  const [simOrderStatus, setSimOrderStatus] = useState('1');
+  const [simItemQuantities, setSimItemQuantities] = useState({}); // item_id -> quantity_delivered
 
   useEffect(() => {
     fetchOrders();
   }, []);
+
+  // When selected simulation order changes, pre-fill item list and MisaRefId
+  useEffect(() => {
+    if (simOrderId) {
+      const selectedOrder = orders.find(o => o.id === simOrderId);
+      if (selectedOrder) {
+        setSimMisaRefId(selectedOrder.misa_refid || 'misa-' + Math.random().toString(36).substr(2, 9));
+        const initialQtys = {};
+        selectedOrder.items.forEach(item => {
+          initialQtys[item.item_id] = item.quantity_delivered || 0;
+        });
+        setSimItemQuantities(initialQtys);
+        setSimOrderStatus(selectedOrder.order_status !== undefined ? String(selectedOrder.order_status) : '1');
+      }
+    }
+  }, [simOrderId, orders]);
 
   const fetchOrders = async () => {
     setLoading(true);
@@ -44,16 +83,67 @@ function Orders() {
       
       if (resData.success) {
         alert(resData.message || 'Đồng bộ thành công sang MISA!');
-        fetchOrders(); // reload
+        fetchOrders();
       } else {
         alert(`Đồng bộ thất bại:\n${resData.error}`);
-        fetchOrders(); // reload to get new error state
+        fetchOrders();
       }
     } catch (err) {
       console.error(err);
       alert('Lỗi kết nối mạng khi đồng bộ.');
     } finally {
       setSyncingId(null);
+    }
+  };
+
+  const handleSendSimCallback = async (e) => {
+    e.preventDefault();
+    if (!simOrderId) {
+      alert('Vui lòng chọn đơn hàng cần giả lập!');
+      return;
+    }
+
+    const selectedOrder = orders.find(o => o.id === simOrderId);
+    if (!selectedOrder) return;
+
+    let payload = {
+      callback_type: simCallbackType,
+      org_refid: selectedOrder.id,
+      org_refno: selectedOrder.order_code,
+      timestamp: new Date().toISOString()
+    };
+
+    if (simCallbackType === 'save_result') {
+      payload.status = simSaveStatus === 'Success';
+      payload.misa_refid = simSaveStatus === 'Success' ? simMisaRefId : null;
+      payload.error_message = simSaveStatus === 'Failed' ? simErrorMessage || 'Mock Save Error' : '';
+    } else if (simCallbackType === 'delivery_sim') {
+      payload.order_status = Number(simOrderStatus);
+      payload.items = selectedOrder.items.map(item => ({
+        item_id: item.item_id,
+        item_code: item.item_code,
+        quantity_delivered: Number(simItemQuantities[item.item_id] || 0),
+        status: Number(simItemQuantities[item.item_id] || 0) >= item.quantity ? 2 : 1
+      }));
+    }
+
+    try {
+      const response = await fetch(`${BACKEND_URL}/callback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const resData = await response.json();
+      
+      if (resData.success) {
+        alert('Gửi Callback giả lập thành công! DB CRM đã cập nhật.');
+        fetchOrders(); // reload
+      } else {
+        alert(`Gửi callback thất bại: ${resData.error}`);
+      }
+    } catch (err) {
+      console.error(err);
+      alert('Lỗi kết nối khi gửi callback.');
     }
   };
 
@@ -79,7 +169,7 @@ function Orders() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '32px' }}>
         <div>
           <h1 style={{ fontSize: '32px', marginBottom: '4px' }}>Đơn Hàng CRM</h1>
-          <p style={{ color: '#94a3b8' }}>Quản lý đơn hàng nội bộ và theo dõi trạng thái tích hợp sang MISA AMIS.</p>
+          <p style={{ color: '#94a3b8' }}>Quản lý đơn hàng nâng cao, theo dõi chi tiết kho xuất và trạng thái giao hàng.</p>
         </div>
         <button className="btn btn-secondary" onClick={fetchOrders} style={{ display: 'flex', gap: '8px' }}>
           <RefreshCw size={16} />
@@ -120,7 +210,7 @@ function Orders() {
 
         {/* Status dropdown filter */}
         <div style={{ width: '200px', display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <span style={{ fontSize: '13px', color: '#64748b', whiteSpace: 'nowrap' }}>Trạng thái:</span>
+          <span style={{ fontSize: '13px', color: '#64748b', whiteSpace: 'nowrap' }}>Đồng bộ:</span>
           <select 
             className="form-control form-select" 
             value={filterStatus}
@@ -152,79 +242,333 @@ function Orders() {
                 <tr>
                   <th>Mã đơn</th>
                   <th>Khách hàng</th>
-                  <th>Ngày đặt</th>
-                  <th>Tổng tiền (VND)</th>
-                  <th>Trạng thái</th>
-                  <th>Mã MISA RefID</th>
+                  <th>Tổng tiền</th>
+                  <th>Đồng bộ MISA</th>
+                  <th>Trạng thái (AMIS)</th>
+                  <th>Giao hàng (AMIS)</th>
                   <th style={{ textAlign: 'right' }}>Thao tác</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredOrders.map(order => (
-                  <tr key={order.id}>
-                    <td style={{ fontWeight: 600 }}>{order.order_code}</td>
-                    <td>
-                      <div>{order.customer_name}</div>
-                      <span style={{ fontSize: '11px', color: '#64748b' }}>Mã: {order.customer_code}</span>
-                    </td>
-                    <td>{order.order_date}</td>
-                    <td style={{ fontWeight: 600, color: '#f1f5f9' }}>{formatCurrency(order.total_amount)}</td>
-                    <td>
-                      <span 
-                        className={`badge ${
-                          order.sync_status === 'synced' ? 'badge-success' : 
-                          order.sync_status === 'failed' ? 'badge-danger' : 'badge-warning'
-                        }`}
-                        title={order.sync_status === 'failed' ? order.sync_error : ''}
-                        style={{ cursor: order.sync_status === 'failed' ? 'help' : 'default' }}
-                      >
-                        {order.sync_status === 'synced' ? (
-                          <>
-                            <CheckCircle size={12} /> Đã đồng bộ
-                          </>
-                        ) : order.sync_status === 'failed' ? (
-                          <>
-                            <AlertTriangle size={12} /> Thất bại
-                          </>
-                        ) : (
-                          <>
-                            <RefreshCw size={12} className="animate-spin" style={{ animation: 'spin 4s linear infinite' }} /> Chờ sync
-                          </>
-                        )}
-                      </span>
-                      {order.sync_status === 'failed' && (
-                        <div style={{ fontSize: '11px', color: '#f87171', marginTop: '6px', maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={order.sync_error}>
-                          Lỗi: {order.sync_error}
-                        </div>
-                      )}
-                    </td>
-                    <td style={{ fontFamily: 'monospace', fontSize: '12px', color: '#94a3b8' }}>
-                      {order.misa_refid ? order.misa_refid.slice(0, 8) + '...' : '-'}
-                    </td>
-                    <td style={{ textAlign: 'right' }}>
-                      {order.sync_status !== 'synced' && (
-                        <button 
-                          className="btn btn-secondary btn-sm"
-                          disabled={syncingId === order.id}
-                          onClick={() => handleSync(order.id)}
-                          style={{ display: 'inline-flex', gap: '6px', borderColor: 'rgba(99,102,241,0.2)', color: '#818cf8' }}
-                        >
-                          {syncingId === order.id ? (
-                            <div className="loader" style={{ width: '12px', height: '12px', borderWidth: '2px' }}></div>
-                          ) : (
-                            <Send size={12} />
+                {filteredOrders.map(order => {
+                  const isExpanded = expandedOrderId === order.id;
+                  
+                  return (
+                    <React.Fragment key={order.id}>
+                      <tr>
+                        <td style={{ fontWeight: 600 }}>{order.order_code}</td>
+                        <td>
+                          <div>{order.customer_name}</div>
+                          <span style={{ fontSize: '11px', color: '#64748b' }}>{order.customer_code}</span>
+                        </td>
+                        <td style={{ fontWeight: 600 }}>{formatCurrency(order.total_amount)}</td>
+                        <td>
+                          <span 
+                            className={`badge ${
+                              order.sync_status === 'synced' ? 'badge-success' : 
+                              order.sync_status === 'failed' ? 'badge-danger' : 'badge-warning'
+                            }`}
+                            title={order.sync_status === 'failed' ? order.sync_error : ''}
+                            style={{ cursor: order.sync_status === 'failed' ? 'help' : 'default' }}
+                          >
+                            {order.sync_status === 'synced' ? (
+                              <>
+                                <CheckCircle size={12} /> Đã sync
+                              </>
+                            ) : order.sync_status === 'failed' ? (
+                              <>
+                                <AlertTriangle size={12} /> Lỗi sync
+                              </>
+                            ) : (
+                              <>
+                                <RefreshCw size={12} className="animate-spin" style={{ animation: 'spin 4s linear infinite' }} /> Chờ sync
+                              </>
+                            )}
+                          </span>
+                        </td>
+                        <td>
+                          <span style={{ fontSize: '13px' }}>
+                            {ORDER_STATUS_LABELS[order.order_status !== undefined ? order.order_status : 0]}
+                          </span>
+                        </td>
+                        <td>
+                          <span 
+                            className={`badge ${
+                              order.delivery_status === 2 ? 'badge-success' : 
+                              order.delivery_status === 1 ? 'badge-warning' : 'badge-secondary'
+                            }`}
+                            style={{ 
+                              background: order.delivery_status === 0 ? 'rgba(255,255,255,0.05)' : undefined,
+                              border: order.delivery_status === 0 ? '1px solid rgba(255,255,255,0.1)' : undefined,
+                              color: order.delivery_status === 0 ? '#94a3b8' : undefined
+                            }}
+                          >
+                            {DELIVERY_STATUS_LABELS[order.delivery_status !== undefined ? order.delivery_status : 0]}
+                          </span>
+                        </td>
+                        <td style={{ textAlign: 'right', display: 'flex', gap: '8px', justifyContent: 'flex-end', alignItems: 'center' }}>
+                          <button 
+                            className="btn btn-secondary btn-icon"
+                            onClick={() => setExpandedOrderId(isExpanded ? null : order.id)}
+                            title={isExpanded ? 'Đóng chi tiết' : 'Xem chi tiết'}
+                            style={{ padding: '8px' }}
+                          >
+                            {isExpanded ? <EyeOff size={16} /> : <Eye size={16} />}
+                          </button>
+                          
+                          {order.sync_status !== 'synced' && (
+                            <button 
+                              className="btn btn-primary btn-sm"
+                              disabled={syncingId === order.id}
+                              onClick={() => handleSync(order.id)}
+                              style={{ height: '32px', padding: '0 12px' }}
+                            >
+                              {syncingId === order.id ? (
+                                <div className="loader" style={{ width: '12px', height: '12px', borderWidth: '2px' }}></div>
+                              ) : (
+                                <Send size={12} />
+                              )}
+                              Đồng bộ
+                            </button>
                           )}
-                          Đồng bộ
-                        </button>
+                        </td>
+                      </tr>
+
+                      {isExpanded && (
+                        <tr>
+                          <td colSpan="7" style={{ padding: '0 16px 16px 16px', background: 'rgba(255,255,255,0.005)' }}>
+                            <div 
+                              className="glass-panel" 
+                              style={{ 
+                                padding: '20px', 
+                                background: 'rgba(15,23,42,0.4)',
+                                border: '1px solid rgba(255,255,255,0.04)',
+                                borderRadius: '12px'
+                              }}
+                            >
+                              <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: '24px', marginBottom: '16px' }}>
+                                <div>
+                                  <h4 style={{ fontSize: '14px', color: '#818cf8', marginBottom: '8px' }}>Thông tin bổ sung</h4>
+                                  <div style={{ fontSize: '13px', display: 'grid', gridTemplateColumns: '120px 1fr', gap: '8px', color: '#94a3b8' }}>
+                                    <div>Người nhận hàng:</div>
+                                    <div style={{ color: '#f1f5f9' }}>{order.receiver || 'Chưa thiết lập'}</div>
+                                    <div>Diễn giải:</div>
+                                    <div style={{ color: '#f1f5f9' }}>{order.journal_memo || 'Không có ghi chú'}</div>
+                                    <div>Hạn giao hàng:</div>
+                                    <div style={{ color: '#f1f5f9' }}>{order.delivery_date || 'Không'}</div>
+                                  </div>
+                                </div>
+                                <div>
+                                  <h4 style={{ fontSize: '14px', color: '#818cf8', marginBottom: '8px' }}>Thanh toán & Nhân sự</h4>
+                                  <div style={{ fontSize: '13px', display: 'grid', gridTemplateColumns: '120px 1fr', gap: '8px', color: '#94a3b8' }}>
+                                    <div>Nhân viên bán hàng:</div>
+                                    <div style={{ color: '#f1f5f9' }}>{order.employee_name ? `${order.employee_name} (${order.employee_code})` : 'Chưa chọn'}</div>
+                                    <div>Điều khoản TT:</div>
+                                    <div style={{ color: '#f1f5f9' }}>{order.payment_term_name || 'Mặc định'}</div>
+                                    <div>Số ngày được nợ:</div>
+                                    <div style={{ color: '#f1f5f9' }}>{order.due_day || 0} ngày</div>
+                                    <div>MISA RefID:</div>
+                                    <div style={{ color: '#f1f5f9', fontFamily: 'monospace', fontSize: '11px' }}>{order.misa_refid || 'Chưa đồng bộ'}</div>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <h4 style={{ fontSize: '14px', color: '#818cf8', marginBottom: '10px' }}>Chi tiết dòng hàng xuất kho</h4>
+                              <table className="custom-table" style={{ fontSize: '13px' }}>
+                                <thead>
+                                  <tr>
+                                    <th style={{ padding: '8px' }}>Mã sản phẩm</th>
+                                    <th style={{ padding: '8px' }}>Tên sản phẩm</th>
+                                    <th style={{ padding: '8px' }}>Kho xuất</th>
+                                    <th style={{ padding: '8px' }}>Số lượng</th>
+                                    <th style={{ padding: '8px' }}>Đã giao (AMIS)</th>
+                                    <th style={{ padding: '8px' }}>Còn lại</th>
+                                    <th style={{ padding: '8px', textAlign: 'right' }}>Đơn giá</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {order.items.map((item, idx) => (
+                                    <tr key={idx}>
+                                      <td style={{ padding: '8px' }}>{item.item_code}</td>
+                                      <td style={{ padding: '8px' }}>{item.item_name}</td>
+                                      <td style={{ padding: '8px' }}>{item.stock_code ? `${item.stock_code} (${item.stock_name})` : 'Mặc định'}</td>
+                                      <td style={{ padding: '8px' }}>{item.quantity}</td>
+                                      <td style={{ padding: '8px', color: (item.quantity_delivered || 0) >= item.quantity ? '#10b981' : (item.quantity_delivered > 0 ? '#f59e0b' : '#94a3b8'), fontWeight: 600 }}>
+                                        {item.quantity_delivered || 0}
+                                      </td>
+                                      <td style={{ padding: '8px' }}>
+                                        {item.quantity_remain !== undefined ? item.quantity_remain : item.quantity}
+                                      </td>
+                                      <td style={{ padding: '8px', textAlign: 'right' }}>{formatCurrency(item.price)}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </td>
+                        </tr>
                       )}
-                    </td>
-                  </tr>
-                ))}
+                    </React.Fragment>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </div>
+
+      {/* Simulation Webhook Panel */}
+      {!loading && orders.length > 0 && (
+        <div className="glass-panel animate-fade-in" style={{ padding: '24px', marginTop: '32px' }}>
+          <h3 style={{ fontSize: '18px', marginBottom: '8px', color: '#818cf8' }}>Bảng Giả Lập MISA Webhook Callback (Test Local)</h3>
+          <p style={{ fontSize: '13px', color: '#94a3b8', marginBottom: '20px' }}>
+            Giúp kiểm thử luồng đồng bộ ngược (Push Callback) từ MISA về database local mà không cần ngrok/domain public.
+          </p>
+
+          <form onSubmit={handleSendSimCallback} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Chọn đơn đặt hàng</label>
+                <select 
+                  className="form-control form-select"
+                  value={simOrderId}
+                  onChange={(e) => setSimOrderId(e.target.value)}
+                  required
+                >
+                  <option value="">-- Chọn đơn hàng giả lập --</option>
+                  {orders.map(o => (
+                    <option key={o.id} value={o.id}>
+                      {o.order_code} ({o.customer_name}) - Trạng thái: {o.sync_status}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Loại Callback giả lập</label>
+                <select 
+                  className="form-control form-select"
+                  value={simCallbackType}
+                  onChange={(e) => setSimCallbackType(e.target.value)}
+                >
+                  <option value="save_result">Kết quả xử lý lệnh Save (Sync Status)</option>
+                  <option value="delivery_sim">Xuất kho / Giao hàng (Delivery Qty)</option>
+                </select>
+              </div>
+            </div>
+
+            {simOrderId && simCallbackType === 'save_result' && (
+              <div className="glass-panel" style={{ padding: '16px', background: 'rgba(255,255,255,0.01)', border: '1px solid rgba(255,255,255,0.03)' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.5fr', gap: '16px' }}>
+                  <div className="form-group">
+                    <label className="form-label">Trạng thái Save</label>
+                    <select 
+                      className="form-control form-select"
+                      value={simSaveStatus}
+                      onChange={(e) => setSimSaveStatus(e.target.value)}
+                    >
+                      <option value="Success">Success (Đồng bộ thành công)</option>
+                      <option value="Failed">Failed (Đồng bộ lỗi)</option>
+                    </select>
+                  </div>
+
+                  {simSaveStatus === 'Success' ? (
+                    <div className="form-group">
+                      <label className="form-label">Mã MISA RefID trả về</label>
+                      <input 
+                        type="text" 
+                        className="form-control"
+                        value={simMisaRefId}
+                        onChange={(e) => setSimMisaRefId(e.target.value)}
+                        required
+                      />
+                    </div>
+                  ) : (
+                    <div className="form-group">
+                      <label className="form-label">Thông tin lỗi trả về</label>
+                      <input 
+                        type="text" 
+                        className="form-control"
+                        placeholder="Mô tả mã lỗi hoặc lỗi nghiệp vụ..."
+                        value={simErrorMessage}
+                        onChange={(e) => setSimErrorMessage(e.target.value)}
+                        required
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {simOrderId && simCallbackType === 'delivery_sim' && (
+              <div className="glass-panel" style={{ padding: '16px', background: 'rgba(255,255,255,0.01)', border: '1px solid rgba(255,255,255,0.03)' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '200px 1fr', gap: '24px', alignItems: 'start' }}>
+                  <div className="form-group">
+                    <label className="form-label">Trạng thái đơn hàng</label>
+                    <select 
+                      className="form-control form-select"
+                      value={simOrderStatus}
+                      onChange={(e) => setSimOrderStatus(e.target.value)}
+                    >
+                      <option value="0">Chưa thực hiện</option>
+                      <option value="1">Đang thực hiện</option>
+                      <option value="2">Hoàn thành</option>
+                      <option value="3">Đã hủy</option>
+                    </select>
+                  </div>
+
+                  <div style={{ flex: 1 }}>
+                    <label className="form-label" style={{ marginBottom: '8px', display: 'block' }}>Cập nhật số lượng đã xuất kho (đã giao)</label>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      {orders.find(o => o.id === simOrderId)?.items.map(item => (
+                        <div key={item.item_id} style={{ display: 'flex', alignItems: 'center', gap: '16px', fontSize: '13px' }}>
+                          <div style={{ flex: 1 }}>{item.item_name} (Đặt mua: <strong>{item.quantity}</strong>)</div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <span style={{ color: '#94a3b8' }}>Đã giao:</span>
+                            <input 
+                              type="number" 
+                              min="0"
+                              max={item.quantity}
+                              className="form-control"
+                              style={{ width: '80px', height: '32px', padding: '0 8px', marginBottom: 0 }}
+                              value={simItemQuantities[item.item_id] !== undefined ? simItemQuantities[item.item_id] : 0}
+                              onChange={(e) => {
+                                const newQtys = { ...simItemQuantities };
+                                newQtys[item.item_id] = Number(e.target.value);
+                                setSimItemQuantities(newQtys);
+                              }}
+                            />
+                            <button 
+                              type="button" 
+                              className="btn btn-secondary btn-sm"
+                              style={{ padding: '4px 8px', height: '32px' }}
+                              onClick={() => {
+                                const newQtys = { ...simItemQuantities };
+                                newQtys[item.item_id] = item.quantity;
+                                setSimItemQuantities(newQtys);
+                              }}
+                            >
+                              Giao đủ
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <button 
+              type="submit" 
+              className="btn btn-primary"
+              style={{ alignSelf: 'flex-start' }}
+            >
+              Gửi Callback Giả Lập
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

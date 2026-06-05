@@ -158,6 +158,172 @@ export async function getCustomers() {
   return customers;
 }
 
+// Fetch all employees (data_type: 1 filtered by is_employee === true)
+export async function getEmployees() {
+  const db = await getDb();
+  const token = await getAccessToken();
+  const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/get_dictionary`;
+  
+  let employees = [];
+  let skip = 0;
+  const take = 100;
+  let hasMore = true;
+  let pageCount = 0;
+  const MAX_PAGES = 100; // Guard
+
+  console.log('[MISA Client] Fetching employees...');
+
+  while (hasMore) {
+    pageCount++;
+    if (pageCount > MAX_PAGES) {
+      console.warn(`[MISA Client] Infinite loop guard triggered! Stopped at ${MAX_PAGES} pages.`);
+      break;
+    }
+
+    const payload = {
+      data_type: 1, // 1: Đối tượng (account_object)
+      branch_id: null,
+      skip,
+      take,
+      app_id: db.config.app_id || '',
+      last_sync_time: null
+    };
+
+    const response = await axios.post(url, payload, {
+      headers: { 'X-MISA-AccessToken': token },
+      timeout: 15000
+    });
+
+    if (!response.data || !response.data.Success) {
+      throw new Error(`Failed to fetch employees: ${response.data?.ErrorMessage || 'Unknown error'}`);
+    }
+
+    const dataList = JSON.parse(response.data.Data) || [];
+    
+    // Filter only employees
+    const pageEmployees = dataList.filter(item => item.is_employee === true);
+    employees.push(...pageEmployees);
+
+    console.log(`[MISA Client] Employees page ${pageCount} (skip: ${skip}, fetched: ${dataList.length}, employees: ${pageEmployees.length})`);
+
+    if (dataList.length < take) {
+      hasMore = false;
+    } else {
+      skip += take;
+    }
+  }
+
+  console.log(`[MISA Client] Total employees fetched: ${employees.length}`);
+  return employees;
+}
+
+// Fetch all payment terms (data_type: 11)
+export async function getPaymentTerms() {
+  const db = await getDb();
+  const token = await getAccessToken();
+  const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/get_dictionary`;
+  
+  let paymentTerms = [];
+  let skip = 0;
+  const take = 100;
+  let hasMore = true;
+  let pageCount = 0;
+  const MAX_PAGES = 100;
+
+  console.log('[MISA Client] Fetching payment terms...');
+
+  while (hasMore) {
+    pageCount++;
+    if (pageCount > MAX_PAGES) {
+      break;
+    }
+
+    const payload = {
+      data_type: 11, // 11: Điều khoản thanh toán
+      branch_id: null,
+      skip,
+      take,
+      app_id: db.config.app_id || '',
+      last_sync_time: null
+    };
+
+    const response = await axios.post(url, payload, {
+      headers: { 'X-MISA-AccessToken': token },
+      timeout: 15000
+    });
+
+    if (!response.data || !response.data.Success) {
+      throw new Error(`Failed to fetch payment terms: ${response.data?.ErrorMessage || 'Unknown error'}`);
+    }
+
+    const dataList = JSON.parse(response.data.Data) || [];
+    paymentTerms.push(...dataList);
+
+    if (dataList.length < take) {
+      hasMore = false;
+    } else {
+      skip += take;
+    }
+  }
+
+  console.log(`[MISA Client] Total payment terms fetched: ${paymentTerms.length}`);
+  return paymentTerms;
+}
+
+// Fetch all warehouses (data_type: 3)
+export async function getWarehouses() {
+  const db = await getDb();
+  const token = await getAccessToken();
+  const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/get_dictionary`;
+  
+  let warehouses = [];
+  let skip = 0;
+  const take = 100;
+  let hasMore = true;
+  let pageCount = 0;
+  const MAX_PAGES = 100;
+
+  console.log('[MISA Client] Fetching warehouses...');
+
+  while (hasMore) {
+    pageCount++;
+    if (pageCount > MAX_PAGES) {
+      break;
+    }
+
+    const payload = {
+      data_type: 3, // 3: Kho
+      branch_id: null,
+      skip,
+      take,
+      app_id: db.config.app_id || '',
+      last_sync_time: null
+    };
+
+    const response = await axios.post(url, payload, {
+      headers: { 'X-MISA-AccessToken': token },
+      timeout: 15000
+    });
+
+    if (!response.data || !response.data.Success) {
+      throw new Error(`Failed to fetch warehouses: ${response.data?.ErrorMessage || 'Unknown error'}`);
+    }
+
+    const dataList = JSON.parse(response.data.Data) || [];
+    warehouses.push(...dataList);
+
+    if (dataList.length < take) {
+      hasMore = false;
+    } else {
+      skip += take;
+    }
+  }
+
+  console.log(`[MISA Client] Total warehouses fetched: ${warehouses.length}`);
+  return warehouses;
+}
+
+
 // Fetch all inventory items combined with stock levels (with page loop guards)
 export async function getInventory() {
   const db = await getDb();
@@ -316,7 +482,15 @@ export async function syncOrderToMisa(order) {
       discount_amount: discountAmount,
       discount_amount_oc: discountAmount,
       main_convert_rate: 1.0,
-      exchange_rate_operator: '*'
+      exchange_rate_operator: '*',
+      
+      // Stock mapping
+      stock_id: item.stock_id || null,
+      stock_code: item.stock_code || null,
+      stock_name: item.stock_name || null,
+      quantity_delivered: item.quantity_delivered || 0,
+      quantity_remain: item.quantity_remain !== undefined ? item.quantity_remain : item.quantity,
+      status: item.status || 0
     };
   });
 
@@ -347,6 +521,19 @@ export async function syncOrderToMisa(order) {
     total_discount_amount_oc: totalDiscountAmount,
     total_amount: totalAmount,
     total_amount_oc: totalAmount,
+    
+    // New Header Fields
+    delivery_date: order.delivery_date || null,
+    employee_id: order.employee_id || null,
+    employee_code: order.employee_code || null,
+    employee_name: order.employee_name || null,
+    payment_term_id: order.payment_term_id || null,
+    payment_term_code: order.payment_term_code || null,
+    payment_term_name: order.payment_term_name || null,
+    due_day: order.due_day ? Number(order.due_day) : 0,
+    journal_memo: order.journal_memo || '',
+    receiver: order.receiver || '',
+    
     detail
   };
 
@@ -381,3 +568,4 @@ export async function syncOrderToMisa(order) {
     misa_refid: misaRefId
   };
 }
+
