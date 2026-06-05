@@ -78,3 +78,67 @@ Hệ thống CRM Mini cần gây ấn tượng thị giác mạnh mẽ với ng�
 
 **Cons:**
 - ❌ Thời gian viết CSS ban đầu lâu hơn so với dùng thư viện có sẵn.
+
+---
+
+## 4. Quyết định 4: Mã hóa dữ liệu nhạy cảm bằng AES-256
+
+### Decision
+Áp dụng mã hóa AES-256 đối với các trường thông tin nhạy cảm lưu trong DB cục bộ (`crm_db.json`), bao gồm `access_token` và `access_code`. Key mã hóa được lấy từ biến môi trường `ENCRYPTION_KEY` ở file `.env`.
+- **Date:** 2026-06-05
+- **Status:** ✅ Implemented
+- **Impact:** High
+
+### Problem
+Lưu plaintext thông tin `access_token` và `access_code` trong tệp JSON file cục bộ có nguy cơ rò rỉ rất cao nếu tệp tin DB bị copy hoặc rò rỉ ra bên ngoài ổ đĩa máy chủ.
+
+### Solution
+Sử dụng module `crypto` tích hợp sẵn trong Node.js để mã hóa phần dữ liệu nhạy cảm trước khi lưu xuống đĩa cứng và tự động giải mã khi tải dữ liệu lên bộ nhớ.
+
+### Trade-offs
+**Pros:**
+- ✅ Nâng cao độ bảo mật cho credential kết nối MISA.
+- ✅ Không phụ thuộc vào thư viện bên ngoài.
+
+**Cons:**
+- ❌ Cần đảm bảo file `.env` chứa `ENCRYPTION_KEY` được bảo mật cẩn thận và không commit lên Git.
+
+---
+
+## 5. Quyết định 5: Sử dụng Hàng đợi Khóa (Queue-based Mutex) cho ghi DB cục bộ
+
+### Decision
+Triển khai cơ chế Mutex dạng Promise queue tự viết trong `db.js` để xếp hàng và tuần tự hóa mọi yêu cầu đọc/ghi dữ liệu vào `crm_db.json`.
+- **Date:** 2026-06-05
+- **Status:** ✅ Implemented
+- **Impact:** High
+
+### Problem
+Vì cơ sở dữ liệu là một tệp JSON duy nhất, nếu có nhiều luồng ghi chạy song song (ví dụ: nhiều đơn đặt hàng được gửi lên cùng lúc hoặc đồng thời refresh token), thao tác đọc-sửa-ghi đồng thời có thể gây ghi đè dữ liệu lẫn nhau (race condition) hoặc gây lỗi tệp tin.
+
+### Solution
+Xây dựng một hàng đợi Promise đơn giản trong `db.js`. Khi có một thao tác ghi, nó sẽ được nối vào cuối Promise chain hiện tại. Thao tác tiếp theo chỉ chạy khi thao tác trước đã hoàn tất.
+
+### Trade-offs
+**Pros:**
+- ✅ Tránh triệt để xung đột race condition ghi file.
+- ✅ Không cần sử dụng thư viện cồng kềnh bên ngoài.
+
+**Cons:**
+- ❌ Tạo ra độ trễ nhỏ do các thao tác ghi phải xếp hàng tuần tự. Tuy nhiên, quy mô CRM Mini có lượng tải thấp nên độ trễ này là không đáng kể.
+
+---
+
+## 6. Quyết định 6: Cơ chế Single-flight Token Refresh
+
+### Decision
+Lưu trữ Promise của yêu cầu kết nối đang thực thi (`activeRefreshPromise`) tại `misaClient.js`. Nếu có yêu cầu lấy token mới khi yêu cầu trước đó chưa hoàn thành, các luồng gọi sau sẽ dùng chung kết quả của Promise đang chạy.
+- **Date:** 2026-06-05
+- **Status:** ✅ Implemented
+- **Impact:** High
+
+### Problem
+Khi token hết hạn và có nhiều API gọi đến MISA đồng thời (token stampede), hệ thống sẽ gửi nhiều request Connect song song lên MISA AMIS, dẫn đến lãng phí tài nguyên và có thể làm mất hiệu lực token của nhau (nếu MISA hủy token cũ ngay khi sinh token mới).
+
+### Solution
+Sử dụng mô hình Single-flight: Chỉ cho phép duy nhất một tiến trình gọi API Connect tại một thời điểm. Các yêu cầu gọi API đồng thời khác sẽ xếp hàng đợi kết quả của tiến trình đó.
