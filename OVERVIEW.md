@@ -35,14 +35,15 @@ graph TD
 | Component | Status | Description |
 |---|---|---|
 | **Documentation** | ✅ Completed | Khởi tạo cấu trúc tài liệu OVERVIEW, CONTINUITY, DECISIONS, CHANGELOG. |
-| **Backend API** | 🔄 Planning | Express server, DB Controller, MISA API Client. |
-| **Frontend UI** | 🔄 Planning | React Dashboard, Order Creator, Settings Page. |
-| **MISA Sync Logic** | 🔄 Planning | Lập đơn đặt hàng (sa_order) và đồng bộ. |
+| **Backend API** | ✅ Completed | Express server, DB Controller, Mutex DB lock, MISA API Client. |
+| **Frontend UI** | ✅ Completed | React Dashboard, Order Creator, Orders List, Webhook Simulation Panel, Settings Page. |
+| **MISA Sync Logic** | ✅ Completed | Lập đơn đặt hàng (sa_order), đồng bộ nâng cao, và xử lý callback bảo mật. |
 
 ## 🚀 Recent Major Changes
 | Date | Change | Impact |
 |---|---|---|
 | 2026-06-05 | Khởi tạo cấu trúc tài liệu | Hoàn thành bộ khung tài liệu hướng dẫn cho dự án. |
+| 2026-06-05 | Triển khai phiên bản v1.1.0 | Tích hợp đồng bộ ngược qua Webhook, Simulation Panel, nâng cao biểu mẫu đơn hàng và thắt chặt bảo mật HMAC. |
 
 ## 🔑 Critical Files Quick Reference
 | Component | File | Purpose |

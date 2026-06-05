@@ -166,6 +166,48 @@ Dùng để lấy số lượng tồn kho thực tế của các vật tư hàng
 }
 ```
 
+### 3.5. Webhook Callback (POST /api/callback)
+Được máy chủ MISA Cloud gọi về (hoặc qua công cụ giả lập/tunnel) để thông báo kết quả ghi chứng từ bất đồng bộ hoặc trạng thái giao hàng thực tế.
+- **Endpoint:** `POST /api/callback`
+- **Headers:** 
+  - `x-misa-signature`: Chữ ký HMAC-SHA256 được tính từ JSON payload của body. Ở môi trường Production (`env === 'prod'`), header này bắt buộc phải có và khớp với mã băm sinh ra bởi khóa bí mật `MISA_CALLBACK_SECRET`.
+- **Đầu vào mẫu (Save Result):**
+```json
+{
+  "callback_type": "save_result",
+  "org_refid": "uuid-đơn-hàng-crm",
+  "org_refno": "DH-0001",
+  "status": "Success", // "Success" hoặc "Failed"
+  "misa_refid": "misa-ref-uuid",
+  "error_message": "",
+  "timestamp": "2026-06-05T07:46:31.299Z"
+}
+```
+- **Đầu vào mẫu (Delivery Simulation):**
+```json
+{
+  "callback_type": "delivery_sim",
+  "org_refid": "uuid-đơn-hàng-crm",
+  "order_status": 1, // 1: Đang thực hiện, 2: Hoàn thành, 3: Đã hủy
+  "timestamp": "2026-06-05T07:55:00.000Z",
+  "items": [
+    {
+      "item_id": "misa-item-id",
+      "quantity_delivered": 4,
+      "status": 1
+    }
+  ]
+}
+```
+- **Logic nghiệp vụ đặc thù:**
+  1. **Timing-Safe HMAC Validation:** Đối chiếu chữ ký bảo mật bằng `crypto.timingSafeEqual` dạng Hex buffer. Trong môi trường `env === 'prod'`, nếu thiếu biến môi trường `MISA_CALLBACK_SECRET`, hệ thống chặn toàn bộ callback (401 Unauthorized) và cấm tự động fallback về `app_id`.
+  2. **Idempotency Check:** Sử dụng timestamp `last_callback_at` được lưu trên đơn hàng để so sánh với trường `timestamp` của payload. Gói tin cũ hơn hoặc bằng thời gian cập nhật trước đó sẽ bị loại bỏ để tránh chồng lấn gói tin (out-of-order).
+  3. **Delivery Status Derivation:** Trạng thái giao hàng của đơn hàng (`delivery_status`) tự động suy diễn từ các dòng sản phẩm có số lượng hợp lệ (`quantity > 0`):
+     - Giao đủ: Mọi dòng có `quantity_delivered >= quantity` -> `delivery_status = 2` (Đã giao đủ).
+     - Chưa giao: Mọi dòng có `quantity_delivered === 0` -> `delivery_status = 0` (Chưa giao).
+     - Đang giao: Các trường hợp còn lại -> `delivery_status = 1` (Đang giao).
+  4. **Cancelled Order Safeguard:** Webhook callback không được phép ghi đè trạng thái của đơn hàng đã bị hủy trước đó ở CRM (`order_status === 3`).
+
 ---
 
 ## 4. Cấu trúc dữ liệu Database nội bộ (`crm_db.json`)
