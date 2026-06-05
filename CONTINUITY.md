@@ -61,7 +61,7 @@ Dùng để lấy `access_token` phục vụ cho các nghiệp vụ tiếp theo.
 - **Body Input:**
 ```json
 {
-  "app_id": "e775ca2b-e5e1-4c79-86c0-986b315ac762",
+  "app_id": "<YOUR_MISA_APP_ID>",
   "access_code": "<mã_kết_nối_lấy_từ_giao_diện_amis>",
   "org_company_code": "<mã_domain_dữ_liệu_amis>"
 }
@@ -88,7 +88,7 @@ Dùng để tải Khách hàng hoặc Vật tư hàng hóa từ AMIS về CRM.
   "branch_id": null,
   "skip": 0,
   "take": 100,
-  "app_id": "e775ca2b-e5e1-4c79-86c0-986b315ac762",
+  "app_id": "<YOUR_MISA_APP_ID>",
   "last_sync_time": null
 }
 ```
@@ -103,7 +103,7 @@ Dùng để lấy số lượng tồn kho thực tế của các vật tư hàng
 - **Body Input:**
 ```json
 {
-  "app_id": "e775ca2b-e5e1-4c79-86c0-986b315ac762",
+  "app_id": "<YOUR_MISA_APP_ID>",
   "org_company_code": "<mã_domain_dữ_liệu_amis>",
   "stock_id": null,
   "branch_id": null,
@@ -121,7 +121,7 @@ Dùng để lấy số lượng tồn kho thực tế của các vật tư hàng
 - **Body Input:**
 ```json
 {
-  "app_id": "e775ca2b-e5e1-4c79-86c0-986b315ac762",
+  "app_id": "<YOUR_MISA_APP_ID>",
   "org_company_code": "<mã_domain_dữ_liệu_amis>",
   "voucher": [{
     "voucher_type": 20, // 20: Đơn đặt hàng (sa_order)
@@ -173,7 +173,7 @@ Cơ sở dữ liệu cục bộ lưu trữ thông tin dưới cấu trúc sau:
 ```json
 {
   "config": {
-    "app_id": "e775ca2b-e5e1-4c79-86c0-986b315ac762",
+    "app_id": "<YOUR_MISA_APP_ID>",
     "access_code": "",
     "org_company_code": "",
     "env": "test" // "test" hoặc "prod"
@@ -258,6 +258,6 @@ Cơ sở dữ liệu cục bộ lưu trữ thông tin dưới cấu trúc sau:
 | Symptom | Root Cause | Solution |
 |---|---|---|
 | **Lỗi `ExpiredToken`** | Token lưu trữ cục bộ đã hết hạn 12h. | `misaClient.js` tự động phát hiện và gọi Connect lại. Người dùng có thể bấm "Kiểm tra kết nối" trong Settings để ép lấy token mới. |
-| **Lỗi `InvalidAppID`** | Sử dụng AppID không chính xác. | Đảm bảo nhập đúng AppID `e775ca2b-e5e1-4c79-86c0-986b315ac762` trong cài đặt. |
+| **Lỗi `InvalidAppID`** | Sử dụng AppID không chính xác. | Đảm bảo nhập đúng AppID `<YOUR_MISA_APP_ID>` trong cài đặt. |
 | **Lỗi CORS trên Trình duyệt** | Gọi API MISA trực tiếp từ Frontend React. | Luôn gọi API MISA thông qua proxy Backend (`http://localhost:5000/api/...`). Không gọi trực tiếp từ client React. |
 | **Không lấy được danh sách Khách hàng** | API AMIS Kế toán trả về cả nhân viên và nhà cung cấp. | Đảm bảo đã lọc dữ liệu với thuộc tính `is_customer === true`. |
