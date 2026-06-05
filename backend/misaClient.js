@@ -1,0 +1,346 @@
+import axios from 'axios';
+import { getDb, updateDb } from './db.js';
+
+let activeRefreshPromise = null;
+
+// Convert JS Date to .NET Ticks
+function getDotNetTicks(date = new Date()) {
+  const epochTicks = 621355968000000000; // Ticks from 0001-01-01 to 1970-01-01
+  const ticksPerMs = 10000;
+  return epochTicks + date.getTime() * ticksPerMs;
+}
+
+// Get correct API Base URL depending on environment setting
+function getBaseUrl(env) {
+  return env === 'prod' ? 'https://actapp.misa.vn' : 'https://testactapp.misa.vn';
+}
+
+// Perform MISA Connect to acquire token
+async function performConnect(config) {
+  if (!config.access_code || !config.org_company_code) {
+    throw new Error('MISA connection credentials are not configured.');
+  }
+
+  const url = `${getBaseUrl(config.env)}/api/oauth/actopen/connect`;
+  const payload = {
+    app_id: config.app_id || '', // Fallback to user AppID if empty
+    access_code: config.access_code,
+    org_company_code: config.org_company_code
+  };
+
+  console.log(`[MISA Client] Connecting to MISA API... Environment: ${config.env}`);
+  
+  const response = await axios.post(url, payload, { timeout: 10000 });
+  
+  if (!response.data || !response.data.Success) {
+    const errorMsg = response.data?.ErrorMessage || 'Unknown authentication error';
+    throw new Error(`MISA Authentication failed: ${errorMsg}`);
+  }
+
+  const tokenData = JSON.parse(response.data.Data);
+  
+  await updateDb(async (db) => {
+    db.auth.access_token = tokenData.access_token;
+    db.auth.expired_time = tokenData.expired_time;
+    db.auth.expired_time_ticks = tokenData.expired_time_ticks;
+  });
+
+  console.log('[MISA Client] Token successfully retrieved and cached.');
+  return tokenData.access_token;
+}
+
+// Get cached access token, or trigger a single-flight refresh if expired
+export async function getAccessToken() {
+  const db = await getDb();
+  const currentTicks = getDotNetTicks(new Date(Date.now() + 5 * 60 * 1000)); // 5 mins buffer
+
+  // If token is valid, return it
+  if (db.auth.access_token && db.auth.expired_time_ticks > currentTicks) {
+    return db.auth.access_token;
+  }
+
+  // If already refreshing, return the running promise
+  if (activeRefreshPromise) {
+    console.log('[MISA Client] Awaiting active single-flight token refresh...');
+    return activeRefreshPromise;
+  }
+
+  // Create new single-flight refresh promise
+  activeRefreshPromise = (async () => {
+    try {
+      const token = await performConnect(db.config);
+      activeRefreshPromise = null;
+      return token;
+    } catch (error) {
+      activeRefreshPromise = null;
+      throw error;
+    }
+  })();
+
+  return activeRefreshPromise;
+}
+
+// Fetch all customers (automatic pagination loop)
+export async function getCustomers() {
+  const db = await getDb();
+  const token = await getAccessToken();
+  const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/get_dictionary`;
+  
+  let customers = [];
+  let skip = 0;
+  const take = 100;
+  let hasMore = true;
+
+  console.log('[MISA Client] Fetching customers...');
+
+  while (hasMore) {
+    const payload = {
+      data_type: 1, // 1: Đối tượng (account_object)
+      branch_id: null,
+      skip,
+      take,
+      app_id: db.config.app_id || '',
+      last_sync_time: null
+    };
+
+    const response = await axios.post(url, payload, {
+      headers: { 'X-MISA-AccessToken': token },
+      timeout: 15000
+    });
+
+    if (!response.data || !response.data.Success) {
+      throw new Error(`Failed to fetch customers: ${response.data?.ErrorMessage || 'Unknown error'}`);
+    }
+
+    const dataList = JSON.parse(response.data.Data) || [];
+    
+    // Filter only customers
+    const pageCustomers = dataList.filter(item => item.is_customer === true);
+    customers.push(...pageCustomers);
+
+    console.log(`[MISA Client] Fetched page (skip: ${skip}, fetched: ${dataList.length}, customers: ${pageCustomers.length})`);
+
+    if (dataList.length < take) {
+      hasMore = false;
+    } else {
+      skip += take;
+    }
+  }
+
+  console.log(`[MISA Client] Total customers fetched: ${customers.length}`);
+  return customers;
+}
+
+// Fetch all inventory items combined with stock levels (automatic pagination loops)
+export async function getInventory() {
+  const db = await getDb();
+  const token = await getAccessToken();
+  const baseUrl = getBaseUrl(db.config.env);
+  
+  // 1. Fetch inventory items
+  let items = [];
+  let skip = 0;
+  const take = 100;
+  let hasMore = true;
+
+  console.log('[MISA Client] Fetching inventory items...');
+
+  const itemUrl = `${baseUrl}/apir/sync/actopen/get_dictionary`;
+  while (hasMore) {
+    const payload = {
+      data_type: 2, // 2: Vật tư (inventory_item)
+      branch_id: null,
+      skip,
+      take,
+      app_id: db.config.app_id || '',
+      last_sync_time: null
+    };
+
+    const response = await axios.post(itemUrl, payload, {
+      headers: { 'X-MISA-AccessToken': token },
+      timeout: 15000
+    });
+
+    if (!response.data || !response.data.Success) {
+      throw new Error(`Failed to fetch inventory items: ${response.data?.ErrorMessage || 'Unknown error'}`);
+    }
+
+    const dataList = JSON.parse(response.data.Data) || [];
+    items.push(...dataList);
+
+    if (dataList.length < take) {
+      hasMore = false;
+    } else {
+      skip += take;
+    }
+  }
+
+  // 2. Fetch stock balances
+  let balances = [];
+  skip = 0;
+  hasMore = true;
+  console.log('[MISA Client] Fetching stock balances...');
+
+  const balanceUrl = `${baseUrl}/apir/sync/actopen/get_list_inventory_balance`;
+  while (hasMore) {
+    const payload = {
+      app_id: db.config.app_id || '',
+      org_company_code: db.config.org_company_code,
+      stock_id: null,
+      branch_id: null,
+      skip,
+      take,
+      last_sync_time: null
+    };
+
+    const response = await axios.post(balanceUrl, payload, {
+      headers: { 'X-MISA-AccessToken': token },
+      timeout: 15000
+    });
+
+    if (!response.data || !response.data.Success) {
+      throw new Error(`Failed to fetch stock balances: ${response.data?.ErrorMessage || 'Unknown error'}`);
+    }
+
+    const dataList = JSON.parse(response.data.Data) || [];
+    balances.push(...dataList);
+
+    if (dataList.length < take) {
+      hasMore = false;
+    } else {
+      skip += take;
+    }
+  }
+
+  // 3. Merge stock balances into inventory items
+  const balanceMap = {};
+  balances.forEach(bal => {
+    // Accumulate quantity if same item is in multiple stocks/lots
+    if (!balanceMap[bal.inventory_item_id]) {
+      balanceMap[bal.inventory_item_id] = 0;
+    }
+    balanceMap[bal.inventory_item_id] += bal.quantity_balance || 0;
+  });
+
+  const mergedInventory = items.map(item => {
+    return {
+      inventory_item_id: item.inventory_item_id,
+      inventory_item_code: item.inventory_item_code,
+      inventory_item_name: item.inventory_item_name,
+      unit_id: item.unit_id,
+      unit_name: item.unit_name || 'Cái',
+      unit_price: item.unit_price || 0,
+      quantity_balance: balanceMap[item.inventory_item_id] || 0
+    };
+  });
+
+  console.log(`[MISA Client] Combined inventory items: ${mergedInventory.length}`);
+  return mergedInventory;
+}
+
+// Sync an order to MISA
+export async function syncOrderToMisa(order) {
+  const db = await getDb();
+  const token = await getAccessToken();
+  const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/save`;
+
+  console.log(`[MISA Client] Syncing order ${order.order_code}...`);
+
+  // Map detail lines
+  const detail = order.items.map((item, index) => {
+    const lineTotal = item.quantity * item.price;
+    // Map item discount rate/amount (default to 0 if not provided)
+    const discountRate = item.discount_rate || 0;
+    const discountAmount = item.discount_amount || (lineTotal * (discountRate / 100));
+    const finalAmount = lineTotal - discountAmount;
+
+    return {
+      ref_detail_id: crypto.randomUUID(),
+      refid: order.id,
+      inventory_item_id: item.item_id,
+      inventory_item_code: item.item_code,
+      inventory_item_name: item.item_name,
+      unit_id: item.unit_id || '00000000-0000-0000-0000-000000000000',
+      unit_name: item.unit_name || 'Cái',
+      main_unit_id: item.unit_id || '00000000-0000-0000-0000-000000000000',
+      main_unit_name: item.unit_name || 'Cái',
+      sort_order: index + 1,
+      is_promotion: false,
+      quantity: item.quantity,
+      main_quantity: item.quantity,
+      unit_price: item.price,
+      main_unit_price: item.price,
+      amount: finalAmount,
+      amount_oc: finalAmount,
+      discount_rate: discountRate,
+      discount_amount: discountAmount,
+      discount_amount_oc: discountAmount,
+      main_convert_rate: 1.0,
+      exchange_rate_operator: '*'
+    };
+  });
+
+  // Calculate header levels
+  const totalSaleAmount = detail.reduce((sum, line) => sum + (line.quantity * line.unit_price), 0);
+  const totalDiscountAmount = detail.reduce((sum, line) => sum + line.discount_amount, 0);
+  const totalAmount = totalSaleAmount - totalDiscountAmount;
+
+  // Set up sa_order voucher payload
+  const voucher = {
+    voucher_type: 20, // 20: Đơn đặt hàng (sa_order)
+    is_get_new_id: true,
+    org_refid: order.id,
+    org_refno: order.order_code,
+    org_reftype: 3520, // 3520: Đơn đặt hàng
+    org_reftype_name: 'Đơn đặt hàng',
+    refno_finance: order.order_code,
+    refid: order.id,
+    branch_id: '00000000-0000-0000-0000-000000000000',
+    account_object_id: order.customer_id,
+    account_object_code: order.customer_code || 'KH00',
+    account_object_name: order.customer_name,
+    refdate: order.order_date,
+    posted_date: order.order_date,
+    currency_id: 'VND',
+    exchange_rate: 1.0,
+    total_sale_amount: totalSaleAmount,
+    total_sale_amount_oc: totalSaleAmount,
+    total_discount_amount: totalDiscountAmount,
+    total_discount_amount_oc: totalDiscountAmount,
+    total_amount: totalAmount,
+    total_amount_oc: totalAmount,
+    detail
+  };
+
+  const payload = {
+    app_id: db.config.app_id || '',
+    org_company_code: db.config.org_company_code,
+    voucher: [voucher]
+  };
+
+  const response = await axios.post(url, payload, {
+    headers: { 'X-MISA-AccessToken': token },
+    timeout: 20000
+  });
+
+  if (!response.data || !response.data.Success) {
+    throw new Error(`Sync failed: ${response.data?.ErrorMessage || 'Unknown error'}`);
+  }
+
+  // Parse result to get MISA reference ID if returned
+  let misaRefId = null;
+  try {
+    const dataObj = JSON.parse(response.data.Data);
+    if (dataObj && dataObj.voucher && dataObj.voucher[0]) {
+      misaRefId = dataObj.voucher[0].refid;
+    }
+  } catch (err) {
+    console.warn('[MISA Client] Failed to parse return dataObj for misa_refid:', err.message);
+  }
+
+  console.log(`[MISA Client] Order ${order.order_code} synced successfully to MISA.`);
+  return {
+    success: true,
+    misa_refid: misaRefId
+  };
+}

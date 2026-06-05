@@ -1,0 +1,510 @@
+import React, { useState, useEffect } from 'react';
+import { Plus, Trash, FileText, Send, AlertTriangle, ArrowLeft } from 'lucide-react';
+
+const BACKEND_URL = 'http://localhost:5000/api';
+
+function CreateOrder({ setCurrentPage }) {
+  // Master lists loaded from MISA
+  const [customers, setCustomers] = useState([]);
+  const [inventory, setInventory] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  
+  // Order state
+  const [orderCode, setOrderCode] = useState('');
+  const [selectedCustomerId, setSelectedCustomerId] = useState('');
+  const [orderDate, setOrderDate] = useState(new Date().toISOString().split('T')[0]);
+  const [orderItems, setOrderItems] = useState([
+    { item_id: '', quantity: 1, price: 0, discount_type: 'none', discount_value: 0 }
+  ]);
+  const [syncImmediately, setSyncImmediately] = useState(true);
+
+  // Load fresh customers and inventory on mount
+  useEffect(() => {
+    // Generate default order code
+    const dateStr = new Date().toISOString().slice(2,10).replace(/-/g, '');
+    const rand = Math.floor(1000 + Math.random() * 9000);
+    setOrderCode(`DH-${dateStr}-${rand}`);
+    
+    loadMasterData();
+  }, []);
+
+  const loadMasterData = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      // Fetch customers & inventory, bypassing cache to get real-time stock levels
+      const custRes = await fetch(`${BACKEND_URL}/customers?reload=true`);
+      const custData = await custRes.json();
+      
+      const invRes = await fetch(`${BACKEND_URL}/inventory?reload=true`);
+      const invData = await invRes.json();
+      
+      if (custData.success) setCustomers(custData.data);
+      if (invData.success) setInventory(invData.data);
+      
+      if (!custData.success || !invData.success) {
+        setError('Không thể lấy danh mục từ MISA. Vui lòng cấu hình kết nối trong Cài đặt.');
+      }
+    } catch (err) {
+      console.error(err);
+      setError('Lỗi kết nối với backend server.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAddItem = () => {
+    setOrderItems([...orderItems, { item_id: '', quantity: 1, price: 0, discount_type: 'none', discount_value: 0 }]);
+  };
+
+  const handleRemoveItem = (index) => {
+    const newItems = [...orderItems];
+    newItems.splice(index, 1);
+    setOrderItems(newItems);
+  };
+
+  const handleItemChange = (index, field, value) => {
+    const newItems = [...orderItems];
+    newItems[index][field] = value;
+    
+    // Auto-populate price if item selection changed
+    if (field === 'item_id') {
+      const selectedItem = inventory.find(item => item.inventory_item_id === value);
+      if (selectedItem) {
+        newItems[index].price = selectedItem.unit_price || 0;
+      }
+    }
+    
+    setOrderItems(newItems);
+  };
+
+  // Helper calculations
+  const getItemDetails = (itemId) => {
+    return inventory.find(item => item.inventory_item_id === itemId) || {};
+  };
+
+  const calculateLineTotal = (item) => {
+    const subtotal = item.quantity * item.price;
+    let discount = 0;
+    
+    if (item.discount_type === 'percent') {
+      discount = subtotal * (item.discount_value / 100);
+    } else if (item.discount_type === 'amount') {
+      discount = Number(item.discount_value) || 0;
+    }
+    
+    return subtotal - discount;
+  };
+
+  const calculateTotal = () => {
+    return orderItems.reduce((sum, item) => sum + calculateLineTotal(item), 0);
+  };
+
+  const calculateTotalDiscount = () => {
+    return orderItems.reduce((sum, item) => {
+      const subtotal = item.quantity * item.price;
+      if (item.discount_type === 'percent') {
+        return sum + (subtotal * (item.discount_value / 100));
+      } else if (item.discount_type === 'amount') {
+        return sum + (Number(item.discount_value) || 0);
+      }
+      return sum;
+    }, 0);
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!selectedCustomerId) {
+      alert('Vui lòng chọn khách hàng!');
+      return;
+    }
+    
+    // Validate items
+    const invalidItem = orderItems.find(item => !item.item_id || item.quantity <= 0);
+    if (invalidItem) {
+      alert('Vui lòng chọn đầy đủ sản phẩm và số lượng hợp lệ!');
+      return;
+    }
+
+    setSubmitting(true);
+    setError('');
+
+    const customer = customers.find(c => c.account_object_id === selectedCustomerId);
+    
+    // Map items for database & API payload
+    const itemsPayload = orderItems.map(item => {
+      const info = getItemDetails(item.item_id);
+      const subtotal = item.quantity * item.price;
+      let discountAmount = 0;
+      let discountRate = 0;
+
+      if (item.discount_type === 'percent') {
+        discountRate = Number(item.discount_value);
+        discountAmount = subtotal * (discountRate / 100);
+      } else if (item.discount_type === 'amount') {
+        discountAmount = Number(item.discount_value);
+        discountRate = subtotal > 0 ? (discountAmount / subtotal) * 100 : 0;
+      }
+
+      return {
+        item_id: item.item_id,
+        item_code: info.inventory_item_code,
+        item_name: info.inventory_item_name,
+        unit_id: info.unit_id,
+        unit_name: info.unit_name,
+        quantity: Number(item.quantity),
+        price: Number(item.price),
+        discount_rate: discountRate,
+        discount_amount: discountAmount
+      };
+    });
+
+    const payload = {
+      order_code: orderCode,
+      customer_id: selectedCustomerId,
+      customer_name: customer.account_object_name,
+      customer_code: customer.account_object_code,
+      order_date: orderDate,
+      items: itemsPayload,
+      syncImmediately
+    };
+
+    try {
+      const response = await fetch(`${BACKEND_URL}/orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const resData = await response.json();
+      
+      if (resData.success) {
+        if (syncImmediately && resData.data.sync_status === 'failed') {
+          alert(`Đã lưu đơn hàng cục bộ nhưng đồng bộ MISA thất bại:\n${resData.data.sync_error}`);
+        } else if (syncImmediately) {
+          alert('Đơn hàng đã được lưu và đồng bộ thành công sang MISA!');
+        } else {
+          alert('Đơn hàng đã được lưu cục bộ thành công.');
+        }
+        setCurrentPage('orders');
+      } else {
+        setError(resData.error || 'Lỗi khi tạo đơn hàng.');
+      }
+    } catch (err) {
+      console.error(err);
+      setError('Lỗi kết nối khi gửi đơn hàng.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const formatCurrency = (val) => {
+    return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(val);
+  };
+
+  if (loading) {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60vh' }}>
+        <div className="loader"></div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="create-order-container">
+      {/* Header navigations */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '32px' }}>
+        <button className="btn btn-secondary btn-icon" onClick={() => setCurrentPage('dashboard')}>
+          <ArrowLeft size={18} />
+        </button>
+        <div>
+          <h1 style={{ fontSize: '28px' }}>Lập Đơn Đặt Hàng</h1>
+          <p style={{ color: '#94a3b8', fontSize: '14px' }}>Tạo đơn đặt hàng mới kết nối trực tiếp khách hàng & hàng hóa của AMIS.</p>
+        </div>
+      </div>
+
+      {error && (
+        <div className="glass-panel" style={{ padding: '16px', background: 'rgba(239, 68, 68, 0.1)', borderColor: 'rgba(239, 68, 68, 0.2)', color: '#f87171', marginBottom: '24px' }}>
+          {error}
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit}>
+        <div className="grid-cols-2" style={{ marginBottom: '24px' }}>
+          {/* Column 1: Order Metadata */}
+          <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <h3 style={{ fontSize: '16px', borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: '10px' }}>Thông tin đơn hàng</h3>
+            
+            <div className="form-group">
+              <label className="form-label">Mã đơn đặt hàng</label>
+              <input 
+                type="text" 
+                className="form-control" 
+                value={orderCode} 
+                onChange={(e) => setOrderCode(e.target.value)} 
+                required 
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">Ngày đặt hàng</label>
+              <input 
+                type="date" 
+                className="form-control" 
+                value={orderDate} 
+                onChange={(e) => setOrderDate(e.target.value)} 
+                required 
+              />
+            </div>
+          </div>
+
+          {/* Column 2: Customer Select */}
+          <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <h3 style={{ fontSize: '16px', borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: '10px' }}>Khách hàng (AMIS)</h3>
+            
+            <div className="form-group">
+              <label className="form-label">Chọn khách hàng</label>
+              <select 
+                className="form-control form-select" 
+                value={selectedCustomerId} 
+                onChange={(e) => setSelectedCustomerId(e.target.value)}
+                required
+              >
+                <option value="">-- Chọn khách hàng --</option>
+                {customers.map(c => (
+                  <option key={c.account_object_id} value={c.account_object_id}>
+                    {c.account_object_name} ({c.account_object_code})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {selectedCustomerId && (
+              <div 
+                style={{ 
+                  background: 'rgba(255,255,255,0.02)', 
+                  border: '1px solid rgba(255,255,255,0.04)',
+                  borderRadius: '12px',
+                  padding: '16px',
+                  fontSize: '13px',
+                  color: '#94a3b8',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px'
+                }}
+              >
+                <div><strong>MST:</strong> {customers.find(c => c.account_object_id === selectedCustomerId)?.company_tax_code || 'Chưa cung cấp'}</div>
+                <div><strong>Địa chỉ:</strong> {customers.find(c => c.account_object_id === selectedCustomerId)?.address || 'Chưa cung cấp'}</div>
+                <div><strong>ĐT:</strong> {customers.find(c => c.account_object_id === selectedCustomerId)?.mobile || 'Chưa cung cấp'}</div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Order Items Table */}
+        <div className="glass-panel" style={{ padding: '24px', marginBottom: '24px' }}>
+          <h3 style={{ fontSize: '16px', marginBottom: '16px' }}>Danh sách sản phẩm</h3>
+          
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            {orderItems.map((item, index) => {
+              const itemInfo = getItemDetails(item.item_id);
+              const isLowStock = itemInfo.quantity_balance !== undefined && item.quantity > itemInfo.quantity_balance;
+              
+              return (
+                <div 
+                  key={index} 
+                  style={{ 
+                    display: 'flex', 
+                    gap: '16px', 
+                    alignItems: 'flex-start',
+                    background: 'rgba(255,255,255,0.01)',
+                    padding: '16px',
+                    borderRadius: '12px',
+                    border: '1px solid rgba(255,255,255,0.03)'
+                  }}
+                >
+                  {/* Select Item */}
+                  <div className="form-group" style={{ flex: 3, marginBottom: 0 }}>
+                    <label className="form-label">Sản phẩm</label>
+                    <select 
+                      className="form-control form-select"
+                      value={item.item_id}
+                      onChange={(e) => handleItemChange(index, 'item_id', e.target.value)}
+                      required
+                    >
+                      <option value="">-- Chọn sản phẩm --</option>
+                      {inventory.map(inv => (
+                        <option key={inv.inventory_item_id} value={inv.inventory_item_id}>
+                          {inv.inventory_item_name} ({inv.inventory_item_code})
+                        </option>
+                      ))}
+                    </select>
+                    {item.item_id && (
+                      <span style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>
+                        Tồn thực tế trên AMIS: <strong style={{ color: itemInfo.quantity_balance <= 0 ? '#ef4444' : '#10b981' }}>{itemInfo.quantity_balance || 0}</strong> {itemInfo.unit_name}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Quantity */}
+                  <div className="form-group" style={{ flex: 1, marginBottom: 0 }}>
+                    <label className="form-label">Số lượng</label>
+                    <input 
+                      type="number" 
+                      min="1" 
+                      className="form-control"
+                      value={item.quantity}
+                      onChange={(e) => handleItemChange(index, 'quantity', Number(e.target.value))}
+                      required
+                    />
+                    {isLowStock && (
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '10px', color: '#f59e0b', marginTop: '4px' }}>
+                        <AlertTriangle size={12} /> Vượt quá tồn kho
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Price */}
+                  <div className="form-group" style={{ flex: 1.5, marginBottom: 0 }}>
+                    <label className="form-label">Đơn giá</label>
+                    <input 
+                      type="number" 
+                      min="0"
+                      className="form-control"
+                      value={item.price}
+                      onChange={(e) => handleItemChange(index, 'price', Number(e.target.value))}
+                      required
+                    />
+                  </div>
+
+                  {/* Discount Type */}
+                  <div className="form-group" style={{ flex: 1.2, marginBottom: 0 }}>
+                    <label className="form-label">Chiết khấu</label>
+                    <select 
+                      className="form-control form-select"
+                      value={item.discount_type}
+                      onChange={(e) => handleItemChange(index, 'discount_type', e.target.value)}
+                    >
+                      <option value="none">Không</option>
+                      <option value="percent">% tỉ lệ</option>
+                      <option value="amount">Số tiền</option>
+                    </select>
+                  </div>
+
+                  {/* Discount Value */}
+                  {item.discount_type !== 'none' && (
+                    <div className="form-group" style={{ flex: 1.5, marginBottom: 0 }}>
+                      <label className="form-label">
+                        {item.discount_type === 'percent' ? 'Tỉ lệ (%)' : 'Số tiền (đ)'}
+                      </label>
+                      <input 
+                        type="number" 
+                        min="0"
+                        className="form-control"
+                        value={item.discount_value}
+                        onChange={(e) => handleItemChange(index, 'discount_value', Number(e.target.value))}
+                      />
+                    </div>
+                  )}
+
+                  {/* Line total display */}
+                  <div style={{ flex: 1.5, textAlign: 'right', display: 'flex', flexDirection: 'column', gap: '8px', alignSelf: 'center' }}>
+                    <span style={{ fontSize: '12px', color: '#64748b' }}>Thành tiền</span>
+                    <span style={{ fontSize: '15px', fontWeight: 600 }}>
+                      {formatCurrency(calculateLineTotal(item))}
+                    </span>
+                  </div>
+
+                  {/* Action delete */}
+                  {orderItems.length > 1 && (
+                    <button 
+                      type="button" 
+                      className="btn btn-secondary btn-icon" 
+                      onClick={() => handleRemoveItem(index)}
+                      style={{ alignSelf: 'center', marginTop: '16px', color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.1)' }}
+                    >
+                      <Trash size={16} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <button 
+            type="button" 
+            className="btn btn-secondary btn-sm" 
+            onClick={handleAddItem}
+            style={{ marginTop: '16px', display: 'flex', gap: '6px' }}
+          >
+            <Plus size={16} /> Thêm dòng hàng
+          </button>
+        </div>
+
+        {/* Sync panel & Submit */}
+        <div 
+          className="glass-panel" 
+          style={{ 
+            padding: '24px', 
+            display: 'flex', 
+            justifyContent: 'space-between', 
+            alignItems: 'center' 
+          }}
+        >
+          {/* Immediate sync checkbox */}
+          <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
+            <input 
+              type="checkbox" 
+              style={{ width: '18px', height: '18px', cursor: 'pointer' }}
+              checked={syncImmediately}
+              onChange={(e) => setSyncImmediately(e.target.checked)}
+            />
+            <div>
+              <span style={{ fontSize: '14px', fontWeight: 600 }}>Tự động đồng bộ ngay sang MISA AMIS</span>
+              <p style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>Đơn hàng sẽ được chuyển trực tiếp sang hệ thống Kế toán sau khi lưu.</p>
+            </div>
+          </label>
+
+          {/* Sum details & submits */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '32px' }}>
+            <div style={{ textAlign: 'right' }}>
+              <div style={{ fontSize: '13px', color: '#64748b' }}>
+                Tổng chưa CK: {formatCurrency(orderItems.reduce((sum, item) => sum + (item.quantity * item.price), 0))}
+              </div>
+              <div style={{ fontSize: '13px', color: '#ef4444', marginTop: '2px' }}>
+                Tổng chiết khấu: -{formatCurrency(calculateTotalDiscount())}
+              </div>
+              <div style={{ fontSize: '18px', fontWeight: 700, color: '#10b981', marginTop: '4px' }}>
+                Thành tiền: {formatCurrency(calculateTotal())}
+              </div>
+            </div>
+
+            <button 
+              type="submit" 
+              className="btn btn-primary" 
+              disabled={submitting} 
+              style={{ minWidth: '160px', height: '48px' }}
+            >
+              {submitting ? (
+                <div className="loader" style={{ width: '18px', height: '18px' }}></div>
+              ) : syncImmediately ? (
+                <>
+                  <Send size={18} />
+                  Lưu & Đồng bộ
+                </>
+              ) : (
+                <>
+                  <FileText size={18} />
+                  Lưu đơn hàng
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+export default CreateOrder;
