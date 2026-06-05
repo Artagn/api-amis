@@ -370,11 +370,27 @@ app.post('/api/callback', async (req, res) => {
   try {
     console.log('[Callback Webhook] Received payload:', JSON.stringify(req.body, null, 2));
 
-    // Optional signature checking
+    const db = await getDb();
+    const isProd = db.config.env === 'prod';
     const signature = req.headers['x-misa-signature'];
+
+    // Strict signature checking for production security auditing
     if (signature) {
-      console.log('[Callback Webhook] Signature present:', signature);
-      // TODO: Implement strict signature validation once production secret key spec is obtained from MISA support
+      const secret = process.env.MISA_CALLBACK_SECRET || db.config.app_id || '';
+      const calculated = crypto.createHmac('sha256', secret).update(JSON.stringify(req.body)).digest('hex');
+      if (calculated !== signature) {
+        const auditMsg = `[Callback Webhook Audit] Signature mismatch! Timestamp: ${new Date().toISOString()}, IP: ${req.ip}, Calculated: ${calculated}, Header: ${signature}`;
+        console.warn(auditMsg);
+        if (isProd) {
+          return res.status(401).json({ success: false, error: 'Unauthorized: Invalid signature' });
+        }
+      } else {
+        console.log('[Callback Webhook Audit] Signature successfully verified.');
+      }
+    } else if (isProd) {
+      const auditMsg = `[Callback Webhook Audit] Missing signature on production! Timestamp: ${new Date().toISOString()}, IP: ${req.ip}`;
+      console.error(auditMsg);
+      return res.status(401).json({ success: false, error: 'Unauthorized: Signature missing' });
     }
 
     const { 
@@ -453,21 +469,32 @@ app.post('/api/callback', async (req, res) => {
           });
         }
 
-        // Automatic derive delivery_status
-        const totalItems = order.items.length;
-        const fullyDeliveredItems = order.items.filter(i => (i.quantity_delivered || 0) >= i.quantity).length;
-        const nonDeliveredItems = order.items.filter(i => (i.quantity_delivered || 0) === 0).length;
+        // Automatic derive delivery_status (excluding invalid quantity items with quantity <= 0)
+        const validItems = order.items.filter(i => i.quantity > 0);
+        const totalItems = validItems.length;
 
-        if (fullyDeliveredItems === totalItems) {
-          order.delivery_status = 2; // Đã giao đủ
-          order.order_status = 2; // Hoàn thành
-        } else if (nonDeliveredItems === totalItems) {
-          order.delivery_status = 0; // Chưa giao
-          // keep order_status as set, or reset if it was completed
-          if (order.order_status === 2) order.order_status = 1;
+        if (totalItems === 0) {
+          order.delivery_status = 0;
         } else {
-          order.delivery_status = 1; // Đang giao
-          order.order_status = 1; // Đang thực hiện
+          const fullyDeliveredItems = validItems.filter(i => (i.quantity_delivered || 0) >= i.quantity).length;
+          const nonDeliveredItems = validItems.filter(i => (i.quantity_delivered || 0) === 0).length;
+
+          if (fullyDeliveredItems === totalItems) {
+            order.delivery_status = 2; // Đã giao đủ
+            if (order_status === undefined && order.order_status !== 3) {
+              order.order_status = 2; // Hoàn thành
+            }
+          } else if (nonDeliveredItems === totalItems) {
+            order.delivery_status = 0; // Chưa giao
+            if (order_status === undefined && order.order_status === 2) {
+              order.order_status = 1; // Đang thực hiện
+            }
+          } else {
+            order.delivery_status = 1; // Đang giao
+            if (order_status === undefined && order.order_status !== 3) {
+              order.order_status = 1; // Đang thực hiện
+            }
+          }
         }
 
         console.log(`[Callback Webhook] Processed delivery_sim for order ${order.order_code}. Derived delivery_status: ${order.delivery_status}, order_status: ${order.order_status}`);

@@ -1,11 +1,38 @@
 import axios from 'axios';
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 
 const BASE_URL = 'http://localhost:5000/api';
+const DB_FILE = path.resolve('crm_db.json');
+
+// Read app_id from DB config for signature keying
+let appId = 'e775ca2b-e5e1-4c79-86c0-986b315ac762';
+try {
+  if (fs.existsSync(DB_FILE)) {
+    const dbContent = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8'));
+    if (dbContent.config && dbContent.config.app_id) {
+      appId = dbContent.config.app_id;
+    }
+  }
+} catch (err) {
+  console.warn('[Test Prep] Could not read app_id from crm_db.json, using default test key.', err.message);
+}
+
+// Helper to send callback with valid HMAC-SHA256 signature
+async function sendCallback(payload, customSignature = null) {
+  const secret = process.env.MISA_CALLBACK_SECRET || appId;
+  const signature = customSignature !== null ? customSignature : crypto.createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex');
+  return axios.post(`${BASE_URL}/callback`, payload, {
+    headers: {
+      'x-misa-signature': signature
+    }
+  });
+}
 
 async function runTests() {
   console.log('====================================================');
-  console.log('STARTING WEBHOOK CALLBACK INTEGRATION TESTS');
+  console.log('STARTING WEBHOOK CALLBACK INTEGRATION TESTS (SECURE)');
   console.log('====================================================');
 
   try {
@@ -40,7 +67,7 @@ async function runTests() {
     // ==========================================
     console.log('\n[Test 1] Simulating save_result webhook from MISA Cloud...');
     const misaRefId = crypto.randomUUID();
-    const test1Res = await axios.post(`${BASE_URL}/callback`, {
+    const test1Res = await sendCallback({
       callback_type: 'save_result',
       org_refid: testOrder.id,
       org_refno: testOrder.order_code,
@@ -62,11 +89,45 @@ async function runTests() {
     }
 
     // ==========================================
-    // TEST 2: Delivery simulation callback
+    // TEST 1.5: Save Result Webhook (Failure Case)
+    // ==========================================
+    console.log('\n[Test 1.5] Simulating save_result webhook showing failure...');
+    const test15Res = await sendCallback({
+      callback_type: 'save_result',
+      org_refid: testOrder.id,
+      org_refno: testOrder.order_code,
+      status: 'Failed',
+      error_message: 'MISA API Error: Database Lock Timeout',
+      timestamp: new Date(Date.now() + 1000).toISOString()
+    });
+
+    console.log('Callback response:', test15Res.data);
+
+    ordersRes = await axios.get(`${BASE_URL}/orders`);
+    updatedOrder = ordersRes.data.data.find(o => o.id === testOrder.id);
+    
+    if (updatedOrder.sync_status === 'failed' && updatedOrder.sync_error.includes('Database Lock Timeout')) {
+      console.log('✅ TEST 1.5 PASSED: failed status and sync_error mapped correctly.');
+    } else {
+      console.error('❌ TEST 1.5 FAILED:', updatedOrder);
+    }
+
+    // Reset status to synced for delivery tests
+    await sendCallback({
+      callback_type: 'save_result',
+      org_refid: testOrder.id,
+      org_refno: testOrder.order_code,
+      status: 'Success',
+      misa_refid: misaRefId,
+      timestamp: new Date(Date.now() + 2000).toISOString()
+    });
+
+    // ==========================================
+    // TEST 2: Delivery simulation callback & Quantity calculations
     // ==========================================
     console.log('\n[Test 2] Simulating delivery_sim (Partially delivered)...');
-    const firstDeliveryTime = new Date().toISOString();
-    const test2Res = await axios.post(`${BASE_URL}/callback`, {
+    const firstDeliveryTime = new Date(Date.now() + 5000).toISOString();
+    const test2Res = await sendCallback({
       callback_type: 'delivery_sim',
       org_refid: testOrder.id,
       order_status: 1, // Đang thực hiện
@@ -102,7 +163,7 @@ async function runTests() {
     // ==========================================
     console.log('\n[Test 3] Sending outdated webhook payload (should be ignored)...');
     const olderTime = new Date(new Date(firstDeliveryTime).getTime() - 10000).toISOString();
-    const test3Res = await axios.post(`${BASE_URL}/callback`, {
+    const test3Res = await sendCallback({
       callback_type: 'delivery_sim',
       org_refid: testOrder.id,
       order_status: 0,
@@ -131,23 +192,24 @@ async function runTests() {
     // TEST 4: Concurrency & Mutex check
     // ==========================================
     console.log('\n[Test 4] Dispatching concurrent callbacks to test DB Lock Mutex...');
-    const nowTime = new Date().getTime();
+    const nowTime = new Date().getTime() + 10000;
     
     const promises = Array.from({ length: 10 }).map((_, index) => {
       const payloadTime = new Date(nowTime + index * 1000).toISOString();
-      return axios.post(`${BASE_URL}/callback`, {
+      const payload = {
         callback_type: 'delivery_sim',
         org_refid: testOrder.id,
-        order_status: 1,
+        // Omit order_status to test automatic derivation logic
         timestamp: payloadTime,
         items: [
           {
             item_id: '41241dd9-2a6d-4a6a-b14f-6449e389b0cc',
-            // Increment quantity on each payload
             quantity_delivered: index + 1
           }
         ]
-      });
+      };
+      
+      return sendCallback(payload);
     });
 
     console.log(`Dispatched ${promises.length} concurrent webhook calls.`);
@@ -159,8 +221,6 @@ async function runTests() {
     ordersRes = await axios.get(`${BASE_URL}/orders`);
     updatedOrder = ordersRes.data.data.find(o => o.id === testOrder.id);
     
-    // The final quantity_delivered should be 10 (since the 10th promise has the latest timestamp and quantity_delivered = 10)
-    // and because of the Mutex queue, no writes should fail or corrupt the database JSON
     console.log(`Final delivered quantity in DB: ${updatedOrder.items[0].quantity_delivered}`);
     console.log(`Final derived delivery status in DB: ${updatedOrder.delivery_status}`);
     console.log(`Final derived order status in DB: ${updatedOrder.order_status}`);
