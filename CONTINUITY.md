@@ -1,0 +1,263 @@
+# MISA AMIS Mini CRM - Continuity Ledger
+
+## Documentation Structure
+| File | Purpose | Read When |
+|---|---|---|
+| [OVERVIEW.md](file:///d:/ONB App/API AMIS/OVERVIEW.md) | Tổng quan hệ thống nhanh (30s) | Bắt đầu tiếp cận dự án |
+| [CONTINUITY.md](file:///d:/ONB App/API AMIS/CONTINUITY.md) | Chi tiết kỹ thuật, API, cấu trúc code | Phát triển, gỡ lỗi (debug), cấu hình |
+| [DECISIONS.md](file:///d:/ONB App/API AMIS/DECISIONS.md) | Lý do đưa ra các quyết định kiến trúc | Thay đổi thiết kế hoặc tối ưu hệ thống |
+| [CHANGELOG.md](file:///d:/ONB App/API AMIS/CHANGELOG.md) | Nhật ký thay đổi qua các phiên bản | Kiểm tra lịch sử cập nhật |
+
+## Update Guidelines
+- **Không tạo section theo ngày:** Cập nhật trực tiếp (in-place update) vào các phần tương ứng nếu có sự thay đổi về cấu trúc, logic hoặc thông số cấu hình.
+- **Tính năng mới:** Bổ sung vào danh sách TODOs hoặc danh mục Component tương ứng. Ghi nhận tóm tắt thay đổi vào `CHANGELOG.md`.
+
+---
+
+## 1. Project Overview & Constraints
+- **Mục tiêu:** Xây dựng một CRM Mini cho phép người dùng cấu hình kết nối MISA AMIS, đồng bộ dữ liệu Khách hàng và Tồn kho từ MISA, lập đơn đặt hàng trực quan và đồng bộ ngược về MISA AMIS Kế toán.
+- **Ràng buộc:**
+  - Chạy cục bộ trên Windows.
+  - Sử dụng tệp JSON (`crm_db.json`) làm cơ sở dữ liệu để chạy ngay lập tức mà không cần cài đặt DBMS.
+  - Môi trường MISA API có thể cấu hình linh hoạt (Thử nghiệm / Chính thức).
+  - Không sử dụng TailwindCSS (sử dụng Vanilla CSS để tối ưu hóa khả năng kiểm soát và đảm bảo tính thẩm mỹ cao).
+
+---
+
+## 2. Architecture & Components
+Hệ thống gồm 2 thành phần chính chạy độc lập:
+
+### Backend (Node.js & Express)
+Quản lý database cục bộ, lưu trữ cấu hình kết nối, xử lý logic xác thực API MISA AMIS và làm proxy để tránh lỗi CORS từ phía Frontend.
+
+| Component | File / Path | Chức năng |
+|---|---|---|
+| **Database Manager** | [db.js](file:///d:/ONB App/API AMIS/backend/db.js) | Đọc/ghi đồng bộ `crm_db.json`, đảm bảo an toàn luồng ghi. |
+| **MISA API Client** | [misaClient.js](file:///d:/ONB App/API AMIS/backend/misaClient.js) | Xử lý OAuth, tự động làm mới token, gọi APIs MISA. |
+| **Server Express** | [server.js](file:///d:/ONB App/API AMIS/backend/server.js) | Định nghĩa REST APIs cho frontend kết nối. |
+
+### Frontend (React & Vite)
+Giao diện người dùng SPA hiện đại, sử dụng phong cách Glassmorphism.
+
+| Component | File / Path | Chức năng |
+|---|---|---|
+| **Main Application** | [App.jsx](file:///d:/ONB App/API AMIS/frontend/src/App.jsx) | Điều hướng trang và Layout Sidebar. |
+| **Dashboard** | [Dashboard.jsx](file:///d:/ONB App/API AMIS/frontend/src/pages/Dashboard.jsx) | Trực quan hóa số liệu đơn hàng, cảnh báo tồn kho thấp. |
+| **Tạo Đơn Hàng** | [CreateOrder.jsx](file:///d:/ONB App/API AMIS/frontend/src/pages/CreateOrder.jsx) | Form tạo đơn hàng, tìm kiếm khách hàng & hàng hóa thực tế. |
+| **Danh sách Đơn** | [Orders.jsx](file:///d:/ONB App/API AMIS/frontend/src/pages/Orders.jsx) | Quản lý lịch sử đơn và nút đồng bộ thủ công. |
+| **Cài đặt** | [Settings.jsx](file:///d:/ONB App/API AMIS/frontend/src/pages/Settings.jsx) | Thiết lập kết nối API MISA. |
+
+---
+
+## 3. Tích hợp API MISA AMIS Kế toán
+
+Hệ thống kết nối với máy chủ API của MISA:
+- Môi trường thử nghiệm: `https://testactapp.misa.vn`
+- Môi trường chính thức: `https://actapp.misa.vn`
+
+### 3.1. Hàm kết nối lấy token (connect)
+Dùng để lấy `access_token` phục vụ cho các nghiệp vụ tiếp theo. Hạn dùng token là 12 tiếng.
+- **Endpoint:** `POST {APIUrl}/api/oauth/actopen/connect`
+- **Body Input:**
+```json
+{
+  "app_id": "e775ca2b-e5e1-4c79-86c0-986b315ac762",
+  "access_code": "<mã_kết_nối_lấy_từ_giao_diện_amis>",
+  "org_company_code": "<mã_domain_dữ_liệu_amis>"
+}
+```
+- **Response Output:**
+```json
+{
+  "Success": true,
+  "ErrorCode": null,
+  "ErrorMessage": "",
+  "Data": "{\"access_token\":\"yBwu+vqRYl...\",\"tenant_code\":\"2LZR868X\",\"app_name\":\"ACT Demo\",\"expired_time\":\"2026-06-05T23:30:00+07:00\",\"expired_time_ticks\":637882057082433281}"
+}
+```
+*Lưu ý:* Trường `Data` trả về dưới dạng chuỗi JSON-stringified, cần parse ra để lấy `access_token` và `expired_time_ticks`.
+
+### 3.2. Hàm lấy danh mục khách hàng & hàng hóa (get_dictionary)
+Dùng để tải Khách hàng hoặc Vật tư hàng hóa từ AMIS về CRM.
+- **Endpoint:** `POST {APIUrl}/apir/sync/actopen/get_dictionary`
+- **Header:** `X-MISA-AccessToken: <access_token>`
+- **Body Input:**
+```json
+{
+  "data_type": 1, // 1: Đối tượng (Khách hàng/Nhà cung cấp), 2: Vật tư hàng hóa
+  "branch_id": null,
+  "skip": 0,
+  "take": 100,
+  "app_id": "e775ca2b-e5e1-4c79-86c0-986b315ac762",
+  "last_sync_time": null
+}
+```
+- **Xử lý dữ liệu trả về:**
+  - `data_type = 1` (Khách hàng): Lọc mảng `Data` (sau khi parse JSON string) giữ lại các phần tử có `is_customer: true`.
+  - `data_type = 2` (Vật tư): Lấy thông tin ID vật tư (`inventory_item_id`), mã (`inventory_item_code`), tên (`inventory_item_name`), đơn vị tính mặc định (`unit_id`, `unit_name`, `unit_price`).
+
+### 3.3. Hàm lấy số lượng tồn kho theo kho (get_list_inventory_balance)
+Dùng để lấy số lượng tồn kho thực tế của các vật tư hàng hóa.
+- **Endpoint:** `POST {APIUrl}/apir/sync/actopen/get_list_inventory_balance`
+- **Header:** `X-MISA-AccessToken: <access_token>`
+- **Body Input:**
+```json
+{
+  "app_id": "e775ca2b-e5e1-4c79-86c0-986b315ac762",
+  "org_company_code": "<mã_domain_dữ_liệu_amis>",
+  "stock_id": null,
+  "branch_id": null,
+  "skip": 0,
+  "take": 100,
+  "last_sync_time": null
+}
+```
+- **Gộp dữ liệu (Merge):** Dựa vào `inventory_item_id` từ kết quả tồn kho gộp vào danh sách vật tư hàng hóa để hiển thị số lượng tồn kho thực tế (`quantity_balance`) lên UI.
+
+### 3.4. Hàm đồng bộ Đơn đặt hàng (save)
+Đẩy đơn đặt hàng đã tạo ở CRM lên hệ thống kế toán AMIS.
+- **Endpoint:** `POST {APIUrl}/apir/sync/actopen/save`
+- **Header:** `X-MISA-AccessToken: <access_token>`
+- **Body Input:**
+```json
+{
+  "app_id": "e775ca2b-e5e1-4c79-86c0-986b315ac762",
+  "org_company_code": "<mã_domain_dữ_liệu_amis>",
+  "voucher": [{
+    "voucher_type": 20, // 20: Đơn đặt hàng (sa_order)
+    "is_get_new_id": true,
+    "org_refid": "<uuid-đơn-hàng-crm>",
+    "org_refno": "<mã-số-đơn-hàng-crm>",
+    "org_reftype": 3520, // 3520: Loại đơn đặt hàng
+    "org_reftype_name": "Đơn đặt hàng",
+    "refno_finance": "<mã-số-đơn-hàng-crm>",
+    "refid": "<uuid-đơn-hàng-crm>",
+    "account_object_id": "<misa-customer-id>",
+    "account_object_code": "<misa-customer-code>",
+    "account_object_name": "<misa-customer-name>",
+    "refdate": "<yyyy-mm-dd>",
+    "posted_date": "<yyyy-mm-dd>",
+    "currency_id": "VND",
+    "exchange_rate": 1.0,
+    "total_sale_amount": <tổng_chưa_thuế>,
+    "total_sale_amount_oc": <tổng_chưa_thuế>,
+    "total_amount": <tổng_thành_tiền>,
+    "total_amount_oc": <tổng_thành_tiền>,
+    "detail": [{
+      "ref_detail_id": "<uuid-chi-tiết>",
+      "refid": "<uuid-đơn-hàng-crm>",
+      "inventory_item_id": "<misa-item-id>",
+      "inventory_item_code": "<misa-item-code>",
+      "inventory_item_name": "<misa-item-name>",
+      "unit_id": "<misa-unit-id>",
+      "unit_name": "<misa-unit-name>",
+      "main_unit_id": "<misa-unit-id>",
+      "main_unit_name": "<misa-unit-name>",
+      "quantity": <số_lượng>,
+      "main_quantity": <số_lượng>,
+      "unit_price": <đơn_giá>,
+      "main_unit_price": <đơn_giá>,
+      "amount": <số_lượng * đơn_giá>,
+      "amount_oc": <số_lượng * đơn_giá>,
+      "main_convert_rate": 1.0,
+      "exchange_rate_operator": "*"
+    }]
+  }]
+}
+```
+
+---
+
+## 4. Cấu trúc dữ liệu Database nội bộ (`crm_db.json`)
+Cơ sở dữ liệu cục bộ lưu trữ thông tin dưới cấu trúc sau:
+```json
+{
+  "config": {
+    "app_id": "e775ca2b-e5e1-4c79-86c0-986b315ac762",
+    "access_code": "",
+    "org_company_code": "",
+    "env": "test" // "test" hoặc "prod"
+  },
+  "auth": {
+    "access_token": "",
+    "expired_time": "",
+    "expired_time_ticks": 0
+  },
+  "orders": [
+    {
+      "id": "uuid-xxx-xxx",
+      "order_code": "DH-0001",
+      "customer_id": "misa-customer-id",
+      "customer_name": "Nguyễn Văn A",
+      "order_date": "2026-06-05",
+      "total_amount": 1500000,
+      "items": [
+        {
+          "item_id": "misa-item-id",
+          "item_code": "VT01",
+          "item_name": "Bánh Chocopie",
+          "unit_id": "unit-id",
+          "unit_name": "Hộp",
+          "quantity": 10,
+          "price": 150000
+        }
+      ],
+      "sync_status": "pending", // "pending", "synced", "failed"
+      "sync_error": "",
+      "synced_at": null
+    }
+  ]
+}
+```
+
+---
+
+## 5. Project Directory Structure
+```
+/API AMIS (Root)
+├── OVERVIEW.md
+├── CONTINUITY.md
+├── DECISIONS.md
+├── CHANGELOG.md
+├── backend/
+│   ├── package.json
+│   ├── server.js
+│   ├── db.js
+│   └── misaClient.js
+└── frontend/
+    ├── package.json
+    ├── index.html
+    └── src/
+        ├── index.css
+        ├── App.jsx
+        ├── main.jsx
+        └── pages/
+            ├── Dashboard.jsx
+            ├── CreateOrder.jsx
+            ├── Orders.jsx
+            └── Settings.jsx
+```
+
+---
+
+## 6. Deployment Instructions
+### Khởi chạy Backend
+1. Di chuyển vào thư mục `/backend`.
+2. Chạy lệnh: `npm install` để cài các thư viện cần thiết.
+3. Khởi động server: `node server.js` (Server mặc định chạy tại cổng `http://localhost:5000`).
+
+### Khởi chạy Frontend
+1. Di chuyển vào thư mục `/frontend`.
+2. Chạy lệnh: `npm install` để cài đặt thư viện React.
+3. Chạy môi trường phát triển: `npm run dev` (Frontend mặc định chạy tại cổng `http://localhost:5173`).
+4. Mở trình duyệt truy cập `http://localhost:5173`.
+
+---
+
+## 7. Common Issues & Debug Guide (Symptom | Root Cause | Solution)
+| Symptom | Root Cause | Solution |
+|---|---|---|
+| **Lỗi `ExpiredToken`** | Token lưu trữ cục bộ đã hết hạn 12h. | `misaClient.js` tự động phát hiện và gọi Connect lại. Người dùng có thể bấm "Kiểm tra kết nối" trong Settings để ép lấy token mới. |
+| **Lỗi `InvalidAppID`** | Sử dụng AppID không chính xác. | Đảm bảo nhập đúng AppID `e775ca2b-e5e1-4c79-86c0-986b315ac762` trong cài đặt. |
+| **Lỗi CORS trên Trình duyệt** | Gọi API MISA trực tiếp từ Frontend React. | Luôn gọi API MISA thông qua proxy Backend (`http://localhost:5000/api/...`). Không gọi trực tiếp từ client React. |
+| **Không lấy được danh sách Khách hàng** | API AMIS Kế toán trả về cả nhân viên và nhà cung cấp. | Đảm bảo đã lọc dữ liệu với thuộc tính `is_customer === true`. |
