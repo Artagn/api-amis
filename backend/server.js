@@ -374,11 +374,27 @@ app.post('/api/callback', async (req, res) => {
     const isProd = db.config.env === 'prod';
     const signature = req.headers['x-misa-signature'];
 
+    // Resolve signature key source
+    let secret = process.env.MISA_CALLBACK_SECRET || '';
+    if (isProd && !secret) {
+      const auditMsg = `[Callback Webhook Audit] Missing MISA_CALLBACK_SECRET on production! Rejecting callback. Timestamp: ${new Date().toISOString()}, IP: ${req.ip}`;
+      console.error(auditMsg);
+      return res.status(401).json({ success: false, error: 'Unauthorized: Callback secret not configured in production' });
+    }
+
+    if (!secret) {
+      secret = db.config.app_id || '';
+    }
+
     // Strict signature checking for production security auditing
     if (signature) {
-      const secret = process.env.MISA_CALLBACK_SECRET || db.config.app_id || '';
       const calculated = crypto.createHmac('sha256', secret).update(JSON.stringify(req.body)).digest('hex');
-      if (calculated !== signature) {
+      const calculatedBuf = Buffer.from(calculated, 'hex');
+      const signatureBuf = Buffer.from(signature, 'hex');
+      
+      const isMatch = (calculatedBuf.length === signatureBuf.length) && crypto.timingSafeEqual(calculatedBuf, signatureBuf);
+
+      if (!isMatch) {
         const auditMsg = `[Callback Webhook Audit] Signature mismatch! Timestamp: ${new Date().toISOString()}, IP: ${req.ip}, Calculated: ${calculated}, Header: ${signature}`;
         console.warn(auditMsg);
         if (isProd) {
@@ -449,7 +465,7 @@ app.post('/api/callback', async (req, res) => {
         console.log(`[Callback Webhook] Processed save_result for order ${order.order_code}. sync_status: ${order.sync_status}`);
       } else if (callback_type === 'delivery_sim') {
         // Simulation webhook for Delivery/Status updates
-        if (order_status !== undefined) {
+        if (order_status !== undefined && order.order_status !== 3) {
           order.order_status = Number(order_status);
         }
         

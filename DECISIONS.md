@@ -150,7 +150,7 @@ Sử dụng mô hình Single-flight: Chỉ cho phép duy nhất một tiến tr�
 ### Decision
 Xây dựng endpoint `POST /api/callback` để tiếp nhận phản hồi kết quả lệnh `save` bất đồng bộ từ MISA Cloud, đồng thời bổ sung Simulation Panel trên UI CRM để giả lập sự kiện kế toán duyệt xuất kho/giao hàng local nhằm đồng bộ ngược trạng thái và số lượng giao.
 - **Date:** 2026-06-05
-- **Status:** ⏳ In Progress (Execution)
+- **Status:** ✅ Implemented
 - **Impact:** Medium
 
 ### Problem
@@ -175,3 +175,29 @@ Xây dựng endpoint `POST /api/callback` để tiếp nhận phản hồi kết
 **Cons:**
 - ❌ Đồng bộ ngược thực tế (số lượng xuất kho) trên môi trường Production sẽ tạm thời là thủ công/mô phỏng cho tới khi MISA bổ sung Webhook tương ứng.
 
+---
+
+## 8. Quyết định 8: Thắt chặt bảo mật HMAC và so sánh signature bằng Timing-Safe Equal
+
+### Decision
+Áp dụng cơ chế so sánh chữ ký an toàn thời gian (`crypto.timingSafeEqual`) và thắt chặt cấu hình khóa bí mật (HMAC key) trên môi trường production, cấm fallback về `app_id`.
+- **Date:** 2026-06-05
+- **Status:** ✅ Implemented
+- **Impact:** High
+
+### Problem
+1. **Timing Attack:** So sánh chuỗi signature thông thường (`===`) trong Javascript có thể bị dò chữ ký bằng Timing Attack do thời gian phản hồi khác nhau phụ thuộc vào ký tự khớp đầu tiên.
+2. **Bảo mật giả tạo (Production Fallback):** Việc sử dụng `app_id` làm fallback HMAC key khi chưa cấu hình `MISA_CALLBACK_SECRET` trên môi trường production tạo ra một kẽ hở bảo mật lớn (bảo mật giả tạo), do `app_id` không phải là thông tin bí mật.
+
+### Solution
+1. **Timing-Safe Comparison:** So sánh signature dạng Hex buffer bằng `crypto.timingSafeEqual`. Sử dụng toán tử short-circuit check độ dài buffer trước khi so sánh để tránh ngoại lệ lỗi runtime.
+2. **Fail-fast Production Lock:** Khi `env === 'prod'`, nếu `process.env.MISA_CALLBACK_SECRET` chưa được cấu hình, hệ thống sẽ log cảnh báo chi tiết và từ chối xử lý tất cả webhook gọi đến (trả về lỗi `401 Unauthorized: Callback secret not configured in production`). Không cho phép fallback về `app_id` làm khóa ký.
+
+### Trade-offs
+**Pros:**
+- ✅ Chống timing attack tấn công brute-force chữ ký.
+- ✅ Đóng lỗ hổng bảo mật nghiêm trọng ở production, đảm bảo webhook chỉ được tiếp nhận từ nguồn tin cậy cấu hình đúng secret key.
+- ✅ Fail-fast sớm giúp quản trị viên phát hiện cấu hình thiếu trên production.
+
+**Cons:**
+- ❌ Cần cấu hình thủ công biến môi trường `MISA_CALLBACK_SECRET` khi triển khai production để tránh chặn callback.

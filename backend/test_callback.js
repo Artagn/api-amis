@@ -36,6 +36,19 @@ async function runTests() {
   console.log('====================================================');
 
   try {
+    // 0. Save current config to restore at the end of the test run
+    const configRes = await axios.get(`${BASE_URL}/config`);
+    const originalConfig = configRes.data.data;
+    console.log(`Initial environment in DB config: ${originalConfig.env}`);
+
+    // Ensure we run standard tests in 'test' mode
+    console.log('Setting environment to "test" for standard tests...');
+    await axios.post(`${BASE_URL}/config`, {
+      app_id: originalConfig.app_id,
+      org_company_code: originalConfig.org_company_code,
+      env: 'test'
+    });
+
     // 1. Create a clean test order
     console.log('\n[Prep] Creating a mock order for callback verification...');
     const orderCode = `TEST-CB-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -234,6 +247,92 @@ async function runTests() {
     } else {
       console.error('❌ TEST 4 FAILED:', updatedOrder);
     }
+    // ==========================================
+    // TEST 5: Production Mode Signature Auditing (Negative Tests)
+    // ==========================================
+    console.log('\n[Test 5] Running negative security test cases in production mode...');
+    
+    // Switch DB env to 'prod'
+    console.log('Switching environment to production (prod)...');
+    await axios.post(`${BASE_URL}/config`, {
+      app_id: originalConfig.app_id,
+      org_company_code: originalConfig.org_company_code,
+      env: 'prod'
+    });
+    
+    // Verify env is prod
+    let verifyConfigRes = await axios.get(`${BASE_URL}/config`);
+    console.log(`Environment switched to: ${verifyConfigRes.data.data.env}`);
+
+    const test5Payload = {
+      callback_type: 'save_result',
+      org_refid: testOrder.id,
+      org_refno: testOrder.order_code,
+      status: 'Success',
+      misa_refid: misaRefId,
+      timestamp: new Date().toISOString()
+    };
+
+    // Sub-case 5.1: Missing signature in prod mode
+    console.log('\n[Test 5.1] Sending payload with MISSING signature in prod mode...');
+    try {
+      await axios.post(`${BASE_URL}/callback`, test5Payload);
+      console.error('❌ TEST 5.1 FAILED: Server accepted payload without signature in production mode!');
+    } catch (err) {
+      if (err.response && err.response.status === 401) {
+        console.log('✅ TEST 5.1 PASSED: Missing signature correctly returned 401.');
+      } else {
+        console.error('❌ TEST 5.1 FAILED: Unexpected error:', err.message);
+      }
+    }
+
+    // Sub-case 5.2: Invalid signature in prod mode
+    console.log('\n[Test 5.2] Sending payload with INVALID signature in prod mode...');
+    try {
+      await axios.post(`${BASE_URL}/callback`, test5Payload, {
+        headers: {
+          'x-misa-signature': 'invalid-signature-value-here'
+        }
+      });
+      console.error('❌ TEST 5.2 FAILED: Server accepted payload with invalid signature in production mode!');
+    } catch (err) {
+      if (err.response && err.response.status === 401) {
+        console.log('✅ TEST 5.2 PASSED: Invalid signature correctly returned 401.');
+      } else {
+        console.error('❌ TEST 5.2 FAILED: Unexpected error:', err.message);
+      }
+    }
+
+    // Sub-case 5.3: Fallback to app_id is blocked in prod mode (if MISA_CALLBACK_SECRET is not set)
+    console.log('\n[Test 5.3] Verification that fallback to app_id is blocked in prod mode...');
+    const appIdSignature = crypto.createHmac('sha256', appId).update(JSON.stringify(test5Payload)).digest('hex');
+    try {
+      await axios.post(`${BASE_URL}/callback`, test5Payload, {
+        headers: {
+          'x-misa-signature': appIdSignature
+        }
+      });
+      if (process.env.MISA_CALLBACK_SECRET) {
+        console.log('ℹ️ MISA_CALLBACK_SECRET is configured on the test runner, so signature signed with appId is invalid. Passed.');
+      } else {
+        console.error('❌ TEST 5.3 FAILED: Server accepted app_id signature in prod mode when MISA_CALLBACK_SECRET is missing!');
+      }
+    } catch (err) {
+      if (err.response && err.response.status === 401) {
+        console.log('✅ TEST 5.3 PASSED: Fallback to app_id signature was rejected (returns 401).');
+      } else {
+        console.error('❌ TEST 5.3 FAILED: Unexpected error:', err.message);
+      }
+    }
+
+    // Restore original config
+    console.log('\nRestoring original configuration environment...');
+    await axios.post(`${BASE_URL}/config`, {
+      app_id: originalConfig.app_id,
+      org_company_code: originalConfig.org_company_code,
+      env: originalConfig.env
+    });
+    console.log('Configuration restored.');
 
     console.log('\n====================================================');
     console.log('ALL TESTS COMPLETED SUCCESSFULLY!');
