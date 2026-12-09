@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test_db.js && node test_stampede.js && node test_sync.js && node test_order_ops.js && node test_payments.js && node test_callback.js"
+    "test": "node test_db.js && node test_stampede.js && node test_sync.js && node test_order_ops.js && node test_payments.js && node test_reports.js && node test_callback.js"
   },
   "dependencies": {
     "axios": "^1.7.2",

@@ -19,6 +19,7 @@ import {
 } from './validation.js';
 import { computeLineAmounts, computeOrderTotals } from './orderMath.js';
 import { registerPaymentRoutes } from './payments.js';
+import { buildSalesReport, buildSalesReportWorkbook, parseReportRange } from './reports.js';
 import { computePaidByOrder, paymentSummary } from './reconcile.js';
 
 const app = express();
@@ -65,7 +66,9 @@ app.use(cors({
     if (!origin || CORS_ORIGINS.includes(origin)) return callback(null, true);
     return callback(null, false);
   },
-  allowedHeaders: ['Content-Type', 'X-API-Key']
+  allowedHeaders: ['Content-Type', 'X-API-Key'],
+  // Let the browser read the file name of downloads (Excel report export)
+  exposedHeaders: ['Content-Disposition']
 }));
 app.use(express.json({
   limit: '1mb',
@@ -840,6 +843,34 @@ app.post('/api/orders/:id/simulate-callback', async (req, res) => {
 // Start Server
 // 6. Payments: bank accounts, VietQR, statement import, reconciliation
 registerPaymentRoutes(app, { getDb, updateDb, HttpError, sendError, conflict, addHistory });
+
+// 7. Sales reports (?from=YYYY-MM-DD&to=YYYY-MM-DD, both optional)
+async function loadSalesReport(req) {
+  const { errors, from, to } = parseReportRange(req.query);
+  if (errors.length) throw new HttpError(400, errors.join(' '));
+  return buildSalesReport(await getDb(), { from, to });
+}
+
+app.get('/api/reports/sales', async (req, res) => {
+  try {
+    res.json({ success: true, data: await loadSalesReport(req) });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+app.get('/api/reports/sales/export', async (req, res) => {
+  try {
+    const report = await loadSalesReport(req);
+    const part = (s) => (s ? s.replace(/-/g, '') : 'all');
+    const fileName = `bao-cao-ban-hang_${part(report.range.from)}-${part(report.range.to)}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.send(buildSalesReportWorkbook(report));
+  } catch (error) {
+    sendError(res, error);
+  }
+});
 
 // JSON errors for body-parser failures (malformed JSON, upload too large...)
 // eslint-disable-next-line no-unused-vars

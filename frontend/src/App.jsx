@@ -1,11 +1,12 @@
 import { useState, useEffect } from 'react';
-import { LayoutDashboard, FilePlus, ClipboardList, Settings as SettingsIcon, AlertTriangle, Key, Wallet } from 'lucide-react';
+import { LayoutDashboard, FilePlus, ClipboardList, Settings as SettingsIcon, AlertTriangle, Key, Wallet, BarChart3 } from 'lucide-react';
 
 import Dashboard from './pages/Dashboard';
 import CreateOrder from './pages/CreateOrder';
 import Orders from './pages/Orders';
 import Settings from './pages/Settings';
 import Payments from './pages/Payments';
+import Reports from './pages/Reports';
 import { apiFetch, getApiKey, setApiKey, AUTH_REQUIRED_EVENT } from './api';
 
 function ApiKeyScreen({ onSubmit, hadKey }) {
@@ -116,6 +117,8 @@ function App() {
         return <Orders key={`orders-${ordersFilter}`} initialFilter={ordersFilter} onEditOrder={startEditOrder} />;
       case 'payments':
         return <Payments />;
+      case 'reports':
+        return <Reports />;
       case 'settings':
         return <Settings onConfigSaved={checkConnectionStatus} />;
       default:
@@ -168,6 +171,15 @@ function App() {
               >
                 <Wallet size={18} />
                 Thanh Toán
+              </a>
+            </li>
+            <li>
+              <a 
+                className={`nav-item ${currentPage === 'reports' ? 'active' : ''}`}
+                onClick={() => setCurrentPage('reports')}
+              >
+                <BarChart3 size={18} />
+                Báo Cáo
               </a>
             </li>
             <li>

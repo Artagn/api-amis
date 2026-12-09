@@ -248,6 +248,14 @@ Dùng cho Simulation Panel trên UI. Cùng định dạng payload và logic xử
 - **File mẫu**: `backend/statementTemplate.js` dựng file, `scripts/make-statement-template.mjs` ghi ra `frontend/public/mau-so-phu-ngan-hang.xlsx` (test 7.3 trong `test_payments.js` báo lỗi nếu file đã commit khác với bộ sinh). Cột: Ngày giao dịch, Số tham chiếu, Số tiền ghi có, Số tiền ghi nợ, Nội dung chuyển khoản.
 - Sau này kết nối API ngân hàng chỉ cần tạo `bank_transactions` theo cùng cấu trúc rồi gọi `autoMatchTransactions`.
 
+### 3.7d. Báo cáo bán hàng (`backend/reports.js`)
+- `GET /api/reports/sales?from=YYYY-MM-DD&to=YYYY-MM-DD` (cả hai tuỳ chọn; thiếu thì lấy ngày đơn đầu/cuối). Lọc theo ngày của `order_date`.
+- **Doanh số** = `total_amount` (sau chiết khấu dòng). Đơn huỷ (`order_status` 3) không tính, chỉ đếm riêng ở `cancelled_count` / `cancelled_value`.
+- **Đã thu** = tổng `allocations` của các giao dịch sổ phụ `matched`, tối đa bằng tổng tiền đơn (tiền thừa không tính là doanh thu). Còn phải thu = doanh số − đã thu.
+- Kỳ ≤ 62 ngày thì `timeline` theo ngày, dài hơn thì theo tháng; mọi kỳ trong khoảng đều có dòng, kể cả kỳ không có đơn.
+- Trả về `summary`, `timeline`, `customers`, `products`, `employees` (xếp theo doanh số) và `orders` (chi tiết). Đơn không có nhân viên gộp vào "Chưa gán nhân viên".
+- `GET /api/reports/sales/export`: cùng tham số, trả về file `.xlsx` gồm 6 sheet (TongQuan, TheoThoiGian, KhachHang, SanPham, NhanVien, ChiTietDon). CORS mở header `Content-Disposition` để trình duyệt đọc được tên file.
+
 ### 3.8. Bảo vệ dữ liệu khi `crm_db.json` hỏng
 Nếu file DB không parse được, server **không** thay bằng DB rỗng nữa: mọi thao tác đọc/ghi bị chặn (API trả 503), file hỏng được giữ nguyên và một bản sao được lưu thành `crm_db.json.corrupt-<thời gian>`. Sửa hoặc khôi phục file rồi khởi động lại server.
 
@@ -369,7 +377,7 @@ Cơ sở dữ liệu cục bộ lưu trữ thông tin dưới cấu trúc sau:
 4. Mở trình duyệt truy cập `http://localhost:5173`.
 
 ### Kiểm thử
-- Backend: `npm test` trong `/backend` chạy `test_db.js`, `test_stampede.js`, `test_sync.js`, `test_order_ops.js`, `test_payments.js`, `test_callback.js`.
+- Backend: `npm test` trong `/backend` chạy `test_db.js`, `test_stampede.js`, `test_sync.js`, `test_order_ops.js`, `test_payments.js`, `test_reports.js`, `test_callback.js`.
   - Mỗi file import `test_isolate.js` **đầu tiên**: tiến trình chuyển sang một thư mục tạm riêng trước khi `db.js` được nạp, nên test không bao giờ đọc, ghi hay xoá `crm_db.json` / `.env` thật. Thư mục tạm bị xoá khi test kết thúc.
   - MISA được giả lập (mock `axios.post`). Server chạy ngay trong tiến trình test trên một cổng ngẫu nhiên, nên không cần mạng hay server đang chạy sẵn.
 - Frontend: `npm run lint` và `npm run build` trong `/frontend`.
