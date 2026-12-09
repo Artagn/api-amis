@@ -1,9 +1,12 @@
 import { useState } from 'react';
-import { X, Upload, RefreshCw } from 'lucide-react';
+import { X, Upload, RefreshCw, FileSpreadsheet } from 'lucide-react';
 
 import { apiFetch } from '../api';
 import Modal from './Modal';
 import { formatCurrency, formatDate, readJson } from '../format';
+
+// Static file in frontend/public (regenerate with scripts/make-statement-template.mjs)
+const TEMPLATE_URL = `${import.meta.env.BASE_URL}mau-so-phu-ngan-hang.xlsx`;
 
 const FIELD_LABELS = [
   ['date', 'Ngày giao dịch', true],
@@ -139,10 +142,20 @@ function StatementImport({ account, onClose, onImported }) {
           </div>
         ) : (
           <>
-            <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer', marginBottom: '16px' }}>
-              <Upload size={14} /> {file ? `Đổi file (${file.name})` : 'Chọn file sổ phụ'}
-              <input type="file" accept=".xlsx,.xls,.csv" onChange={handleFile} style={{ display: 'none' }} />
-            </label>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '16px' }}>
+              <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
+                <Upload size={14} /> {file ? `Đổi file (${file.name})` : 'Chọn file sổ phụ'}
+                <input type="file" accept=".xlsx,.xls,.csv" onChange={handleFile} style={{ display: 'none' }} />
+              </label>
+              <a className="btn btn-secondary btn-sm" href={TEMPLATE_URL} download="mau-so-phu-ngan-hang.xlsx">
+                <FileSpreadsheet size={14} /> Tải file mẫu
+              </a>
+              {!file && (
+                <span className="text-muted">
+                  Dùng file xuất từ ngân hàng; nếu CRM không nhận đúng cột, chép dữ liệu sang file mẫu rồi nhập lại.
+                </span>
+              )}
+            </div>
 
             {error && (
               <div style={{ padding: '12px', borderRadius: '8px', background: 'rgba(239, 68, 68, 0.1)', color: '#f87171', marginBottom: '16px', fontSize: '14px' }}>

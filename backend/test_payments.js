@@ -8,6 +8,11 @@ import * as XLSX from 'xlsx';
 import { buildVietQrPayload, crc16, sanitizeTransferContent } from './vietqr.js';
 import { parseAmount, parseDate, detectMapping } from './statementImport.js';
 import { findCandidateOrders } from './reconcile.js';
+import { buildStatementTemplate, TEMPLATE_HEADERS } from './statementTemplate.js';
+import { readSheetRows } from './statementImport.js';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 
 process.env.PORT = '0';
 process.env.CRM_API_KEY = 'test-api-key';
@@ -226,6 +231,34 @@ try {
   check('6.4 delete an unused account', r.status === 200, r.body);
   r = await api('POST', `/bank-accounts/${acc1.id}/statements/import`, { not: 'a file' });
   check('6.5 import without a file -> 400', r.status === 400, r.body);
+
+  console.log('\n[7] Statement template');
+  const template = buildStatementTemplate();
+  const sheet = readSheetRows(template);
+  check('7.1 data sheet first, header row only (no example rows to import by mistake)',
+    sheet.sheetName === 'SoPhu' && sheet.rows[0].join('|') === TEMPLATE_HEADERS.join('|') &&
+    sheet.rows.slice(1).every(row => row.every(v => v === '')), sheet.rows.slice(0, 3));
+  const det = detectMapping(sheet.rows);
+  check('7.2 template columns detected', det.header_row === 0 && det.mapping.date === 0 && det.mapping.reference === 1 &&
+    det.mapping.credit === 2 && det.mapping.debit === 3 && det.mapping.description === 4, det);
+  const committed = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'frontend', 'public', 'mau-so-phu-ngan-hang.xlsx'));
+  check('7.3 committed template matches the generator (run scripts/make-statement-template.mjs)',
+    JSON.stringify(readSheetRows(committed).rows.slice(0, 2)) === JSON.stringify(sheet.rows.slice(0, 2)) &&
+    readSheetRows(committed).rows.length === sheet.rows.length);
+
+  // Fill the template like a user would (dates typed as text) and import it.
+  const filled = XLSX.read(template, { type: 'buffer' });
+  const ws = filled.Sheets.SoPhu;
+  const o8 = await createOrder('DH-260101-0008', 600000);
+  XLSX.utils.sheet_add_aoa(ws, [
+    ['10/12/2026', 'TPL001', '600.000', '', 'MBVCB thanh toan DH2601010008'],
+    ['10/12/2026', 'TPL002', '', 22000, 'Phi SMS'],
+    ['11/12/2026', 'TPL003', 125000, '', 'Khach le chuyen khoan']
+  ], { origin: 'A2' });
+  r = await upload(`/bank-accounts/${acc1.id}/statements/import?file_name=mau.xlsx`, XLSX.write(filled, { type: 'buffer', bookType: 'xlsx' }));
+  check('7.4 filled template imports: 2 credits, 1 debit skipped, order auto-matched',
+    r.status === 200 && r.body.data.imported === 2 && r.body.data.skipped_debit === 1 && r.body.data.auto_matched === 1 &&
+    (await getRecon(o8.id)).payment_status === 'paid', r.body);
 } catch (err) {
   failures++;
   console.error('❌ Unexpected error:', err);

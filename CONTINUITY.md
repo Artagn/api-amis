@@ -245,6 +245,7 @@ Dùng cho Simulation Panel trên UI. Cùng định dạng payload và logic xử
 - **Đối chiếu** (`backend/reconcile.js`): mã đơn được so sau khi bỏ mọi ký tự không phải chữ/số. Tìm thấy đúng 1 mã → ghép toàn bộ số tiền. Nhiều mã và số tiền bằng tổng còn phải thu → chia theo từng đơn. Còn lại để "chưa đối chiếu" kèm gợi ý. Đơn đã huỷ không bao giờ được ghép.
   - `POST /api/bank-transactions/:id/match` `{ allocations, note? }` (tổng phân bổ phải bằng số tiền giao dịch), `/unmatch`, `/ignore` `{ reason }`, `/unignore`; `POST /api/reconciliation/auto-match`; `GET /api/reconciliation/orders`.
   - `GET /api/orders` có thêm `paid_amount`, `remaining_amount`, `payment_status` (unpaid / partial / paid / overpaid, sai lệch ≤ 1đ coi như bằng).
+- **File mẫu**: `backend/statementTemplate.js` dựng file, `scripts/make-statement-template.mjs` ghi ra `frontend/public/mau-so-phu-ngan-hang.xlsx` (test 7.3 trong `test_payments.js` báo lỗi nếu file đã commit khác với bộ sinh). Cột: Ngày giao dịch, Số tham chiếu, Số tiền ghi có, Số tiền ghi nợ, Nội dung chuyển khoản.
 - Sau này kết nối API ngân hàng chỉ cần tạo `bank_transactions` theo cùng cấu trúc rồi gọi `autoMatchTransactions`.
 
 ### 3.8. Bảo vệ dữ liệu khi `crm_db.json` hỏng

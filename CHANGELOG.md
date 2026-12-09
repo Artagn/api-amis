@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- File Excel mẫu cho sổ phụ (`frontend/public/mau-so-phu-ngan-hang.xlsx`), tải từ nút **Tải file mẫu** trong cửa sổ Nhập sổ phụ. Sheet đầu chỉ có dòng tiêu đề (cột ngày định dạng văn bản để Excel không đảo ngày/tháng), sheet thứ hai có hướng dẫn và ví dụ. Sinh lại bằng `node scripts/make-statement-template.mjs`.
 - Nút **Kiểm tra kết nối** trong Cài đặt thử ngay thông tin đang nhập trong form mà không lưu (`POST /api/config/test` nhận `{ app_id, access_code, org_company_code, env }`). Nhập sai không còn ghi đè cấu hình đang chạy tốt; gọi không kèm body thì vẫn kiểm tra cấu hình đã lưu.
 - `run.bat` chạy một lần là dùng được (`scripts/setup.mjs`): kiểm tra Node, tự cài thư viện khi cần, tạo `backend/.env` và API key, khởi động backend + frontend rồi mở trình duyệt. `.gitattributes` giữ CRLF cho file `.bat`.
 - **Thanh toán & đối chiếu** (trang "Thanh Toán"):
