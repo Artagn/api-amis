@@ -1,4 +1,6 @@
-import { getDb, saveDb, updateDb, encrypt, decrypt } from './db.js';
+// Runs in an isolated temp directory (see test_isolate.js); must stay the first import.
+import './test_isolate.js';
+import { getDb, saveDb, updateDb, encrypt, decrypt, DbCorruptedError } from './db.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -85,15 +87,34 @@ async function runTests() {
   }
   console.log('=> Test 5 Passed (No data loss under concurrency).');
   
+  // Test 6: Corrupted DB file must never be silently replaced by an empty DB
+  console.log('\n[Test 6] Simulating a truncated/corrupted crm_db.json...');
+  const goodContent = fs.readFileSync('crm_db.json', 'utf-8');
+  const brokenContent = goodContent.slice(0, goodContent.length - 10);
+  fs.writeFileSync('crm_db.json', brokenContent, 'utf-8');
+
+  let readError = null;
+  try { await getDb(); } catch (err) { readError = err; }
+  let writeError = null;
+  try {
+    await updateDb(async (dbState) => { dbState.orders.push({ id: 'should-not-be-saved' }); });
+  } catch (err) { writeError = err; }
+
+  if (!(readError instanceof DbCorruptedError) || !(writeError instanceof DbCorruptedError)) {
+    throw new Error('Test 6 failed: corrupted DB did not raise DbCorruptedError on read and write!');
+  }
+  if (fs.readFileSync('crm_db.json', 'utf-8') !== brokenContent) {
+    throw new Error('Test 6 failed: corrupted DB file was overwritten!');
+  }
+  const backups = fs.readdirSync('.').filter(f => f.startsWith('crm_db.json.corrupt-'));
+  if (backups.length === 0 || fs.readFileSync(backups[0], 'utf-8') !== brokenContent) {
+    throw new Error('Test 6 failed: no backup copy of the corrupted file was created!');
+  }
+  backups.forEach(f => fs.unlinkSync(f));
+  console.log('=> Test 6 Passed (Corrupted DB blocked, original kept, backup created).');
+  
   console.log('\n--- ALL DATABASE TESTS PASSED SUCCESSFULLY! ---');
   
-  // Cleanup test database file
-  if (fs.existsSync('crm_db.json')) {
-    fs.unlinkSync('crm_db.json');
-  }
-  if (fs.existsSync('.env')) {
-    fs.unlinkSync('.env');
-  }
 }
 
 runTests().catch(err => {

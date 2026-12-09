@@ -3,10 +3,10 @@
 ## Documentation Structure
 | File | Purpose | Read When |
 |---|---|---|
-| [OVERVIEW.md](file:///d:/ONB App/API AMIS/OVERVIEW.md) | Tổng quan hệ thống nhanh (30s) | Bắt đầu tiếp cận dự án |
-| [CONTINUITY.md](file:///d:/ONB App/API AMIS/CONTINUITY.md) | Chi tiết kỹ thuật, API, cấu trúc code | Phát triển, gỡ lỗi (debug), cấu hình |
-| [DECISIONS.md](file:///d:/ONB App/API AMIS/DECISIONS.md) | Lý do đưa ra các quyết định kiến trúc | Thay đổi thiết kế hoặc tối ưu hệ thống |
-| [CHANGELOG.md](file:///d:/ONB App/API AMIS/CHANGELOG.md) | Nhật ký thay đổi qua các phiên bản | Kiểm tra lịch sử cập nhật |
+| [OVERVIEW.md](OVERVIEW.md) | Tổng quan hệ thống nhanh (30s) | Bắt đầu tiếp cận dự án |
+| [CONTINUITY.md](CONTINUITY.md) | Chi tiết kỹ thuật, API, cấu trúc code | Phát triển, gỡ lỗi (debug), cấu hình |
+| [DECISIONS.md](DECISIONS.md) | Lý do đưa ra các quyết định kiến trúc | Thay đổi thiết kế hoặc tối ưu hệ thống |
+| [CHANGELOG.md](CHANGELOG.md) | Nhật ký thay đổi qua các phiên bản | Kiểm tra lịch sử cập nhật |
 
 ## Update Guidelines
 - **Không tạo section theo ngày:** Cập nhật trực tiếp (in-place update) vào các phần tương ứng nếu có sự thay đổi về cấu trúc, logic hoặc thông số cấu hình.
@@ -32,20 +32,20 @@ Quản lý database cục bộ, lưu trữ cấu hình kết nối, xử lý log
 
 | Component | File / Path | Chức năng |
 |---|---|---|
-| **Database Manager** | [db.js](file:///d:/ONB App/API AMIS/backend/db.js) | Đọc/ghi đồng bộ `crm_db.json`, đảm bảo an toàn luồng ghi. |
-| **MISA API Client** | [misaClient.js](file:///d:/ONB App/API AMIS/backend/misaClient.js) | Xử lý OAuth, tự động làm mới token, gọi APIs MISA. |
-| **Server Express** | [server.js](file:///d:/ONB App/API AMIS/backend/server.js) | Định nghĩa REST APIs cho frontend kết nối. |
+| **Database Manager** | [db.js](backend/db.js) | Đọc/ghi đồng bộ `crm_db.json`, đảm bảo an toàn luồng ghi. |
+| **MISA API Client** | [misaClient.js](backend/misaClient.js) | Xử lý OAuth, tự động làm mới token, gọi APIs MISA. |
+| **Server Express** | [server.js](backend/server.js) | Định nghĩa REST APIs cho frontend kết nối. |
 
 ### Frontend (React & Vite)
 Giao diện người dùng SPA hiện đại, sử dụng phong cách Glassmorphism.
 
 | Component | File / Path | Chức năng |
 |---|---|---|
-| **Main Application** | [App.jsx](file:///d:/ONB App/API AMIS/frontend/src/App.jsx) | Điều hướng trang và Layout Sidebar. |
-| **Dashboard** | [Dashboard.jsx](file:///d:/ONB App/API AMIS/frontend/src/pages/Dashboard.jsx) | Trực quan hóa số liệu đơn hàng, cảnh báo tồn kho thấp. |
-| **Tạo Đơn Hàng** | [CreateOrder.jsx](file:///d:/ONB App/API AMIS/frontend/src/pages/CreateOrder.jsx) | Form tạo đơn hàng, tìm kiếm khách hàng & hàng hóa thực tế. |
-| **Danh sách Đơn** | [Orders.jsx](file:///d:/ONB App/API AMIS/frontend/src/pages/Orders.jsx) | Quản lý lịch sử đơn và nút đồng bộ thủ công. |
-| **Cài đặt** | [Settings.jsx](file:///d:/ONB App/API AMIS/frontend/src/pages/Settings.jsx) | Thiết lập kết nối API MISA. |
+| **Main Application** | [App.jsx](frontend/src/App.jsx) | Điều hướng trang và Layout Sidebar. |
+| **Dashboard** | [Dashboard.jsx](frontend/src/pages/Dashboard.jsx) | Trực quan hóa số liệu đơn hàng, cảnh báo tồn kho thấp. |
+| **Tạo Đơn Hàng** | [CreateOrder.jsx](frontend/src/pages/CreateOrder.jsx) | Form tạo đơn hàng, tìm kiếm khách hàng & hàng hóa thực tế. |
+| **Danh sách Đơn** | [Orders.jsx](frontend/src/pages/Orders.jsx) | Quản lý lịch sử đơn và nút đồng bộ thủ công. |
+| **Cài đặt** | [Settings.jsx](frontend/src/pages/Settings.jsx) | Thiết lập kết nối API MISA. |
 
 ---
 
@@ -166,11 +166,21 @@ Dùng để lấy số lượng tồn kho thực tế của các vật tư hàng
 }
 ```
 
+### 3.4b. Luồng đồng bộ đơn hàng trong CRM (POST /api/orders/:id/sync)
+- **Trạng thái `sync_status`:** `pending` → `submitting` (đang gửi) → `submitted` (MISA đã tiếp nhận lệnh `save`, chờ callback) → `synced` / `failed` (do callback `save_result` quyết định). Lỗi khi gọi `save` → `failed` ngay.
+- **Chống tạo chứng từ trùng:**
+  - Đơn `synced` không bao giờ được gửi lại (409 `ALREADY_SYNCED`).
+  - Đơn `submitted` (hoặc `submitting` còn sót sau khi server dừng đột ngột) chỉ gửi lại khi body có `{ "force": true }`; nếu không → 409 `ALREADY_SUBMITTED`. UI hỏi xác nhận trước khi gửi lại.
+  - Hai yêu cầu đồng thời cho cùng một đơn: chỉ một yêu cầu được gửi sang MISA, yêu cầu còn lại nhận 409 `SYNC_IN_PROGRESS`.
+- **Lỗi từ MISA** khi gọi `save` → HTTP 502, đơn chuyển `failed` và có thể gửi lại bình thường.
+- **Chiết khấu:** `backend/orderMath.js` là nguồn tính duy nhất. Có `discount_amount` > 0 thì dùng nó, nếu không thì tính từ `discount_rate`. Giá trị thực tế được lưu vào từng dòng, nên tổng tiền ở CRM và trên chứng từ gửi MISA luôn khớp.
+- **Token bị MISA từ chối** (HTTP 401, hoặc lỗi có chữ "token" trong `ErrorCode`/`ErrorMessage`): token bị hủy, hệ thống lấy token mới và gọi lại **một lần** (`misaPost` trong `misaClient.js`).
+
 ### 3.5. Webhook Callback (POST /api/callback)
 Được máy chủ MISA Cloud gọi về (hoặc qua công cụ giả lập/tunnel) để thông báo kết quả ghi chứng từ bất đồng bộ hoặc trạng thái giao hàng thực tế.
 - **Endpoint:** `POST /api/callback`
 - **Headers:** 
-  - `x-misa-signature`: Chữ ký HMAC-SHA256 được tính từ JSON payload của body. Ở môi trường Production (`env === 'prod'`), header này bắt buộc phải có và khớp với mã băm sinh ra bởi khóa bí mật `MISA_CALLBACK_SECRET`.
+  - `x-misa-signature`: Chữ ký HMAC-SHA256 (64 ký tự hex) tính trên **đúng chuỗi byte body nhận được** (không phải JSON đã parse rồi serialize lại) bằng khóa `MISA_CALLBACK_SECRET`. **Luôn bắt buộc**, không phụ thuộc `env` trong DB (giá trị đó có thể đổi qua API nên không được dùng để nới lỏng xác thực). Thiếu `MISA_CALLBACK_SECRET` trên server → endpoint trả 503 và từ chối mọi callback. Endpoint này không yêu cầu `X-API-Key`.
 - **Đầu vào mẫu (Save Result):**
 ```json
 {
@@ -200,13 +210,26 @@ Dùng để lấy số lượng tồn kho thực tế của các vật tư hàng
 }
 ```
 - **Logic nghiệp vụ đặc thù:**
-  1. **Timing-Safe HMAC Validation:** Đối chiếu chữ ký bảo mật bằng `crypto.timingSafeEqual` dạng Hex buffer. Trong môi trường `env === 'prod'`, nếu thiếu biến môi trường `MISA_CALLBACK_SECRET`, hệ thống chặn toàn bộ callback (401 Unauthorized) và cấm tự động fallback về `app_id`.
+  1. **Timing-Safe HMAC Validation:** Đối chiếu chữ ký bằng `crypto.timingSafeEqual`. Thiếu hoặc sai chữ ký → 401 ở mọi môi trường; không fallback về `app_id`.
+  1b. **Validation:** `timestamp` phải là ngày giờ hợp lệ và không vượt quá 5 phút so với giờ server; `order_status` ∈ 0..3; `quantity_delivered` ≥ 0. Payload sai → 400.
   2. **Idempotency Check:** Sử dụng timestamp `last_callback_at` được lưu trên đơn hàng để so sánh với trường `timestamp` của payload. Gói tin cũ hơn hoặc bằng thời gian cập nhật trước đó sẽ bị loại bỏ để tránh chồng lấn gói tin (out-of-order).
   3. **Delivery Status Derivation:** Trạng thái giao hàng của đơn hàng (`delivery_status`) tự động suy diễn từ các dòng sản phẩm có số lượng hợp lệ (`quantity > 0`):
      - Giao đủ: Mọi dòng có `quantity_delivered >= quantity` -> `delivery_status = 2` (Đã giao đủ).
      - Chưa giao: Mọi dòng có `quantity_delivered === 0` -> `delivery_status = 0` (Chưa giao).
      - Đang giao: Các trường hợp còn lại -> `delivery_status = 1` (Đang giao).
   4. **Cancelled Order Safeguard:** Webhook callback không được phép ghi đè trạng thái của đơn hàng đã bị hủy trước đó ở CRM (`order_status === 3`).
+
+### 3.6. Giả lập callback (POST /api/orders/:id/simulate-callback)
+Dùng cho Simulation Panel trên UI. Cùng định dạng payload và logic xử lý như `/api/callback` (không cần `org_refid`/`org_refno`, lấy từ `:id`), nhưng xác thực bằng `X-API-Key` thay vì chữ ký MISA.
+
+### 3.7. Xác thực API nội bộ
+- Mọi endpoint `/api/*` (trừ `POST /api/callback`) yêu cầu header `X-API-Key` khớp `CRM_API_KEY` trong `backend/.env`. Nếu chưa có, server tự sinh khi khởi động lần đầu.
+- Frontend hỏi API key một lần và lưu trong `localStorage` của trình duyệt; key không được nhúng vào bản build.
+- CORS chỉ cho phép các origin trong `CORS_ORIGINS` (mặc định `http://localhost:5173,http://127.0.0.1:5173`).
+- Đầu vào `POST /api/orders` và `POST /api/config` được kiểm tra trong `backend/validation.js` (số lượng > 0, đơn giá ≥ 0, ngày `YYYY-MM-DD`, `env` ∈ test/prod...). `order_code` trùng → 409.
+
+### 3.8. Bảo vệ dữ liệu khi `crm_db.json` hỏng
+Nếu file DB không parse được, server **không** thay bằng DB rỗng nữa: mọi thao tác đọc/ghi bị chặn (API trả 503), file hỏng được giữ nguyên và một bản sao được lưu thành `crm_db.json.corrupt-<thời gian>`. Sửa hoặc khôi phục file rồi khởi động lại server.
 
 ---
 
@@ -248,7 +271,7 @@ Cơ sở dữ liệu cục bộ lưu trữ thông tin dưới cấu trúc sau:
       "receiver": "Nguyễn Thị C",
       
       // Các trường trạng thái đồng bộ & đồng bộ ngược
-      "sync_status": "synced", // "pending", "synced", "failed"
+      "sync_status": "synced", // "pending", "submitting", "submitted", "synced", "failed"
       "sync_error": "",
       "synced_at": "2026-06-05T07:46:31.299Z",
       "misa_refid": "misa-ref-uuid",
@@ -316,13 +339,21 @@ Cơ sở dữ liệu cục bộ lưu trữ thông tin dưới cấu trúc sau:
 ### Khởi chạy Backend
 1. Di chuyển vào thư mục `/backend`.
 2. Chạy lệnh: `npm install` để cài các thư viện cần thiết.
-3. Khởi động server: `node server.js` (Server mặc định chạy tại cổng `http://localhost:5000`).
+3. Sao chép `.env.example` thành `.env` và đặt `MISA_CALLBACK_SECRET` (nếu nhận webhook từ MISA). `ENCRYPTION_KEY` và `CRM_API_KEY` sẽ tự sinh nếu để trống.
+4. Khởi động server: `node server.js` (Server mặc định chạy tại cổng `http://localhost:5000`). Mở UI và nhập giá trị `CRM_API_KEY` khi được hỏi.
 
 ### Khởi chạy Frontend
 1. Di chuyển vào thư mục `/frontend`.
 2. Chạy lệnh: `npm install` để cài đặt thư viện React.
 3. Chạy môi trường phát triển: `npm run dev` (Frontend mặc định chạy tại cổng `http://localhost:5173`).
 4. Mở trình duyệt truy cập `http://localhost:5173`.
+
+### Kiểm thử
+- Backend: `npm test` trong `/backend` chạy `test_db.js`, `test_stampede.js`, `test_sync.js`, `test_callback.js`.
+  - Mỗi file import `test_isolate.js` **đầu tiên**: tiến trình chuyển sang một thư mục tạm riêng trước khi `db.js` được nạp, nên test không bao giờ đọc, ghi hay xoá `crm_db.json` / `.env` thật. Thư mục tạm bị xoá khi test kết thúc.
+  - MISA được giả lập (mock `axios.post`). Server chạy ngay trong tiến trình test trên một cổng ngẫu nhiên, nên không cần mạng hay server đang chạy sẵn.
+- Frontend: `npm run lint` và `npm run build` trong `/frontend`.
+- CI: `.github/workflows/ci.yml` chạy các lệnh trên cho mỗi pull request và mỗi lần push lên `master`.
 
 ---
 

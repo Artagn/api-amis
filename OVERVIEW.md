@@ -28,7 +28,7 @@ graph TD
 
 ## 🔑 Key Decisions
 1. **Kiến trúc Monorepo tối giản:** Sử dụng cấu trúc thư mục gồm `/backend` (Node.js) và `/frontend` (React + Vite) chạy song song giúp phát triển độc lập và dễ triển khai.
-2. **Cơ sở dữ liệu dạng JSON File cục bộ (`crm_db.json`):** Sử dụng hệ lưu trữ JSON tại backend thay vì SQL Server/MySQL để giảm độ phức tạp khi triển khai tại chỗ (on-premise) của khách hàng. Xem chi tiết tại [DECISIONS.md](file:///d:/ONB App/API AMIS/DECISIONS.md#Quyết-định-1:-Sử-dụng-JSON-File-Database-làm-DB-cục-bộ).
+2. **Cơ sở dữ liệu dạng JSON File cục bộ (`crm_db.json`):** Sử dụng hệ lưu trữ JSON tại backend thay vì SQL Server/MySQL để giảm độ phức tạp khi triển khai tại chỗ (on-premise) của khách hàng. Xem chi tiết tại [DECISIONS.md](DECISIONS.md#1-quyết-định-1-sử-dụng-json-file-database-làm-db-cục-bộ).
 3. **Cơ chế Token Caching & Auto-Refresh:** Tự động lưu trữ `access_token` của AMIS và kiểm tra hiệu lực qua `expired_time_ticks` trước mỗi request. Tự động lấy token mới qua hàm Connect nếu hết hạn.
 
 ## 📊 Current Status
@@ -48,15 +48,15 @@ graph TD
 ## 🔑 Critical Files Quick Reference
 | Component | File | Purpose |
 |---|---|---|
-| **Root Docs** | [OVERVIEW.md](file:///d:/ONB App/API AMIS/OVERVIEW.md) | Bản đồ tổng quan hệ thống. |
-| **Root Docs** | [CONTINUITY.md](file:///d:/ONB App/API AMIS/CONTINUITY.md) | Tài liệu kỹ thuật chi tiết & Hướng dẫn tích hợp API MISA. |
-| **Root Docs** | [DECISIONS.md](file:///d:/ONB App/API AMIS/DECISIONS.md) | Ghi nhận lý do đằng sau các quyết định kiến trúc. |
-| **Root Docs** | [CHANGELOG.md](file:///d:/ONB App/API AMIS/CHANGELOG.md) | Nhật ký thay đổi phiên bản. |
+| **Root Docs** | [OVERVIEW.md](OVERVIEW.md) | Bản đồ tổng quan hệ thống. |
+| **Root Docs** | [CONTINUITY.md](CONTINUITY.md) | Tài liệu kỹ thuật chi tiết & Hướng dẫn tích hợp API MISA. |
+| **Root Docs** | [DECISIONS.md](DECISIONS.md) | Ghi nhận lý do đằng sau các quyết định kiến trúc. |
+| **Root Docs** | [CHANGELOG.md](CHANGELOG.md) | Nhật ký thay đổi phiên bản. |
 
 ## 📞 Navigation
 | Muốn tìm hiểu về... | File cần đọc |
 |---|---|
-| Cách tích hợp API MISA AMIS (Connect, Get, Sync) | [CONTINUITY.md](file:///d:/ONB App/API AMIS/CONTINUITY.md#2.-Tích-hợp-API-MISA-AMIS-Kế-toán) |
-| Cấu trúc dữ liệu Database nội bộ | [CONTINUITY.md](file:///d:/ONB App/API AMIS/CONTINUITY.md#3.-Cấu-trúc-dữ-liệu-và-Cài-đặt-(Settings)) |
-| Lý do chọn lưu trữ JSON cục bộ thay vì DBMS | [DECISIONS.md](file:///d:/ONB App/API AMIS/DECISIONS.md#Quyết-định-1:-Sử-dụng-JSON-File-Database-làm-DB-cục-bộ) |
-| Lịch sử các thay đổi của dự án | [CHANGELOG.md](file:///d:/ONB App/API AMIS/CHANGELOG.md) |
+| Cách tích hợp API MISA AMIS (Connect, Get, Sync) | [CONTINUITY.md](CONTINUITY.md#3-tích-hợp-api-misa-amis-kế-toán) |
+| Cấu trúc dữ liệu Database nội bộ | [CONTINUITY.md](CONTINUITY.md#4-cấu-trúc-dữ-liệu-database-nội-bộ-crm_dbjson) |
+| Lý do chọn lưu trữ JSON cục bộ thay vì DBMS | [DECISIONS.md](DECISIONS.md#1-quyết-định-1-sử-dụng-json-file-database-làm-db-cục-bộ) |
+| Lịch sử các thay đổi của dự án | [CHANGELOG.md](CHANGELOG.md) |

@@ -1,26 +1,67 @@
-import React, { useState, useEffect } from 'react';
-import { LayoutDashboard, FilePlus, ClipboardList, Settings as SettingsIcon, AlertTriangle, CheckCircle } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { LayoutDashboard, FilePlus, ClipboardList, Settings as SettingsIcon, AlertTriangle, Key } from 'lucide-react';
 
 import Dashboard from './pages/Dashboard';
 import CreateOrder from './pages/CreateOrder';
 import Orders from './pages/Orders';
 import Settings from './pages/Settings';
+import { apiFetch, getApiKey, setApiKey, AUTH_REQUIRED_EVENT } from './api';
 
-const BACKEND_URL = 'http://localhost:5000/api';
+function ApiKeyScreen({ onSubmit, hadKey }) {
+  const [value, setValue] = useState('');
+  return (
+    <div className="glass-panel animate-fade-in" style={{ maxWidth: 480, margin: '80px auto', padding: 32 }}>
+      <h2 style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+        <Key size={22} /> Nhập API key
+      </h2>
+      <p style={{ color: '#94a3b8', fontSize: 14, marginBottom: 20 }}>
+        {hadKey ? 'API key hiện tại không hợp lệ. ' : ''}
+        Backend yêu cầu API key. Lấy giá trị <code>CRM_API_KEY</code> trong file <code>backend/.env</code>.
+      </p>
+      <form onSubmit={(e) => { e.preventDefault(); if (value.trim()) onSubmit(value.trim()); }}>
+        <input
+          type="password"
+          className="form-control"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder="CRM_API_KEY"
+          autoFocus
+          style={{ width: '100%', marginBottom: 16 }}
+        />
+        <button type="submit" className="btn btn-primary" disabled={!value.trim()}>Lưu và tiếp tục</button>
+      </form>
+    </div>
+  );
+}
 
 function App() {
   const [currentPage, setCurrentPage] = useState('dashboard');
   const [connectionConfigured, setConnectionConfigured] = useState(false);
   const [loadingConfig, setLoadingConfig] = useState(true);
+  const [needsApiKey, setNeedsApiKey] = useState(false);
 
-  // Check if connection credentials are set on mount
+  // Any 401 from the backend asks for the API key again
   useEffect(() => {
+    const onAuthRequired = () => setNeedsApiKey(true);
+    window.addEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+    return () => window.removeEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+  }, []);
+
+
+  const handleApiKeySubmit = (key) => {
+    setApiKey(key);
+    setNeedsApiKey(false);
     checkConnectionStatus();
-  }, [currentPage]); // recheck when switching pages in case config updated
+  };
 
   const checkConnectionStatus = async () => {
     try {
-      const response = await fetch(`${BACKEND_URL}/config`);
+      const response = await apiFetch('/config');
+      if (response.status === 401) {
+        setNeedsApiKey(true);
+        return;
+      }
+      setNeedsApiKey(false);
       const resData = await response.json();
       if (resData.success && resData.data) {
         // We consider it configured if it has org_company_code and has_access_code is true
@@ -37,7 +78,15 @@ function App() {
     }
   };
 
+  // Check if connection credentials are set on mount
+  useEffect(() => {
+    checkConnectionStatus();
+  }, [currentPage]); // recheck when switching pages in case config updated
+
   const renderPage = () => {
+    if (needsApiKey) {
+      return <ApiKeyScreen onSubmit={handleApiKeySubmit} hadKey={!!getApiKey()} />;
+    }
     switch (currentPage) {
       case 'dashboard':
         return <Dashboard setCurrentPage={setCurrentPage} />;
@@ -110,7 +159,7 @@ function App() {
       {/* Main Panel */}
       <main className="main-content">
         {/* Sticky Connection Health Alert */}
-        {!loadingConfig && !connectionConfigured && currentPage !== 'settings' && (
+        {!needsApiKey && !loadingConfig && !connectionConfigured && currentPage !== 'settings' && (
           <div 
             className="glass-panel animate-fade-in" 
             style={{ 

@@ -28,34 +28,38 @@ const ALGORITHM = 'aes-256-gcm';
 const IV_LENGTH = 12;
 const KEY_LENGTH = 32;
 
-function getOrCreateKey() {
-  let keyHex = process.env.ENCRYPTION_KEY;
-  
-  if (!keyHex) {
-    if (fs.existsSync(ENV_FILE)) {
-      const envContent = fs.readFileSync(ENV_FILE, 'utf-8');
-      const match = envContent.match(/^ENCRYPTION_KEY=(.+)$/m);
-      if (match) {
-        keyHex = match[1].trim();
-      }
+/**
+ * Read a secret from process.env / .env; if missing, generate a random hex value,
+ * append it to .env and return it. Never logs the secret value itself.
+ */
+export function getOrCreateEnvSecret(name, byteLength = 32) {
+  let value = process.env[name];
+
+  if (!value && fs.existsSync(ENV_FILE)) {
+    const envContent = fs.readFileSync(ENV_FILE, 'utf-8');
+    const match = envContent.match(new RegExp(`^${name}=(.+)$`, 'm'));
+    if (match) {
+      value = match[1].trim();
     }
   }
 
-  if (!keyHex) {
-    const newKey = crypto.randomBytes(KEY_LENGTH);
-    keyHex = newKey.toString('hex');
-    const envLine = `\nENCRYPTION_KEY=${keyHex}\n`;
-    fs.appendFileSync(ENV_FILE, envLine, 'utf-8');
-    process.env.ENCRYPTION_KEY = keyHex;
-    console.log('Generated new secure ENCRYPTION_KEY and saved to .env');
+  if (!value) {
+    value = crypto.randomBytes(byteLength).toString('hex');
+    fs.appendFileSync(ENV_FILE, `\n${name}=${value}\n`, 'utf-8');
+    console.log(`Generated new secure ${name} and saved to ${ENV_FILE}`);
   }
 
-  try {
-    return Buffer.from(keyHex, 'hex');
-  } catch (error) {
-    console.error('Invalid ENCRYPTION_KEY in .env, generating a temporary key.', error);
-    return crypto.randomBytes(KEY_LENGTH);
+  process.env[name] = value;
+  return value;
+}
+
+function getOrCreateKey() {
+  const keyHex = getOrCreateEnvSecret('ENCRYPTION_KEY', KEY_LENGTH);
+  // Buffer.from(..., 'hex') never throws on bad input, so validate explicitly.
+  if (!/^[0-9a-fA-F]{64}$/.test(keyHex)) {
+    throw new Error('ENCRYPTION_KEY in .env must be exactly 64 hex characters (32 bytes).');
   }
+  return Buffer.from(keyHex, 'hex');
 }
 
 const ENCRYPTION_KEY = getOrCreateKey();
@@ -140,52 +144,90 @@ const DEFAULT_DB = {
   orders: []
 };
 
+export class DbCorruptedError extends Error {
+  constructor(message, backupFile) {
+    super(message);
+    this.name = 'DbCorruptedError';
+    this.backupFile = backupFile;
+  }
+}
+
+let corruptBackupFile = null;
+
+/**
+ * Called when crm_db.json exists but cannot be parsed. Keeps one backup copy of the
+ * broken file and throws, so that no caller can ever overwrite real data with an
+ * empty default database.
+ */
+function handleCorruptDb(parseError) {
+  if (!corruptBackupFile) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    corruptBackupFile = `${DB_FILE}.corrupt-${stamp}`;
+    try {
+      fs.copyFileSync(DB_FILE, corruptBackupFile);
+    } catch (copyError) {
+      console.error('[DB] Could not back up corrupted database file:', copyError.message);
+    }
+  }
+  const message =
+    `Database file ${DB_FILE} is corrupted (${parseError.message}). ` +
+    `All reads/writes are blocked to prevent data loss. A copy was saved to ${corruptBackupFile}. ` +
+    `Repair or restore the file, then restart the server.`;
+  console.error(`[DB] ${message}`);
+  throw new DbCorruptedError(message, corruptBackupFile);
+}
+
 function rawRead() {
   if (!fs.existsSync(DB_FILE)) {
     return JSON.parse(JSON.stringify(DEFAULT_DB));
   }
-  
+
+  let db;
   try {
-    const data = fs.readFileSync(DB_FILE, 'utf-8');
-    const db = JSON.parse(data);
-    
-    if (db.config) {
-      if (db.config.access_code) {
-        const decryptedCode = decrypt(db.config.access_code);
-        if (decryptedCode === null) {
-          console.warn('[DB Fallback] Clearing access_code due to decryption failure.');
-          db.config.access_code = '';
-        } else {
-          db.config.access_code = decryptedCode;
-        }
-      }
+    db = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8'));
+    if (!db || typeof db !== 'object' || Array.isArray(db)) {
+      throw new Error('root value is not an object');
     }
-    
-    if (db.auth) {
-      if (db.auth.access_token) {
-        const decryptedToken = decrypt(db.auth.access_token);
-        if (decryptedToken === null) {
-          console.warn('[DB Fallback] Clearing access_token due to decryption failure.');
-          db.auth.access_token = '';
-          db.auth.expired_time = '';
-          db.auth.expired_time_ticks = 0;
-          // Invalidate RAM cache since database token is unreadable/wiped
-          invalidateTokenCache();
-        } else {
-          db.auth.access_token = decryptedToken;
-        }
-      }
+    if (db.orders !== undefined && !Array.isArray(db.orders)) {
+      throw new Error('"orders" is not an array');
     }
-    
-    return {
-      config: { ...DEFAULT_DB.config, ...db.config },
-      auth: { ...DEFAULT_DB.auth, ...db.auth },
-      orders: db.orders || []
-    };
   } catch (error) {
-    console.error('Failed to parse database file. Resetting to defaults.', error);
-    return JSON.parse(JSON.stringify(DEFAULT_DB));
+    handleCorruptDb(error);
   }
+
+  if (db.config) {
+    if (db.config.access_code) {
+      const decryptedCode = decrypt(db.config.access_code);
+      if (decryptedCode === null) {
+        console.warn('[DB Fallback] Clearing access_code due to decryption failure.');
+        db.config.access_code = '';
+      } else {
+        db.config.access_code = decryptedCode;
+      }
+    }
+  }
+  
+  if (db.auth) {
+    if (db.auth.access_token) {
+      const decryptedToken = decrypt(db.auth.access_token);
+      if (decryptedToken === null) {
+        console.warn('[DB Fallback] Clearing access_token due to decryption failure.');
+        db.auth.access_token = '';
+        db.auth.expired_time = '';
+        db.auth.expired_time_ticks = 0;
+        // Invalidate RAM cache since database token is unreadable/wiped
+        invalidateTokenCache();
+      } else {
+        db.auth.access_token = decryptedToken;
+      }
+    }
+  }
+  
+  return {
+    config: { ...DEFAULT_DB.config, ...db.config },
+    auth: { ...DEFAULT_DB.auth, ...db.auth },
+    orders: db.orders || []
+  };
 }
 
 export async function getDb() {

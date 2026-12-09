@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import { ShoppingBag, CheckCircle, AlertCircle, RefreshCw, ChevronRight, PackageOpen } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { ShoppingBag, CheckCircle, AlertCircle, RefreshCw, PackageOpen } from 'lucide-react';
 
-const BACKEND_URL = 'http://localhost:5000/api';
+import { apiFetch } from '../api';
 
 function Dashboard({ setCurrentPage }) {
   const [orders, setOrders] = useState([]);
@@ -9,20 +9,22 @@ function Dashboard({ setCurrentPage }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    fetchDashboardData();
-  }, []);
 
-  const fetchDashboardData = async () => {
+  // Refresh button: show the spinner, then reload
+  const refreshDashboardData = () => {
     setLoading(true);
     setError('');
+    fetchDashboardData();
+  };
+
+  const fetchDashboardData = async () => {
     try {
       // Fetch orders
-      const ordersRes = await fetch(`${BACKEND_URL}/orders`);
+      const ordersRes = await apiFetch(`/orders`);
       const ordersData = await ordersRes.json();
       
       // Fetch inventory (using cached version at backend)
-      const inventoryRes = await fetch(`${BACKENDURL_MISA()}/inventory`);
+      const inventoryRes = await apiFetch(`/inventory`);
       const inventoryData = await inventoryRes.json();
       
       if (ordersData.success) setOrders(ordersData.data);
@@ -35,12 +37,16 @@ function Dashboard({ setCurrentPage }) {
     }
   };
 
-  const BACKENDURL_MISA = () => BACKEND_URL;
+  useEffect(() => {
+    fetchDashboardData();
+  }, []);
+
 
   // Compute stats
   const totalOrders = orders.length;
   const syncedOrders = orders.filter(o => o.sync_status === 'synced').length;
-  const pendingOrders = orders.filter(o => o.sync_status === 'pending').length;
+  // "Chờ đồng bộ" also counts orders sent to MISA that are still waiting for its callback
+  const pendingOrders = orders.filter(o => ['pending', 'submitting', 'submitted'].includes(o.sync_status)).length;
   const failedOrders = orders.filter(o => o.sync_status === 'failed').length;
   
   const totalRevenue = orders.reduce((sum, o) => sum + o.total_amount, 0);
@@ -71,7 +77,7 @@ function Dashboard({ setCurrentPage }) {
           <h1 style={{ fontSize: '32px', marginBottom: '4px' }}>Tổng quan CRM</h1>
           <p style={{ color: '#94a3b8' }}>Theo dõi đơn hàng và tồn kho đồng bộ từ MISA AMIS Kế toán.</p>
         </div>
-        <button className="btn btn-secondary" onClick={fetchDashboardData} style={{ display: 'flex', gap: '8px' }}>
+        <button className="btn btn-secondary" onClick={refreshDashboardData} style={{ display: 'flex', gap: '8px' }}>
           <RefreshCw size={16} />
           Làm mới
         </button>
@@ -188,7 +194,8 @@ function Dashboard({ setCurrentPage }) {
                       style={{ fontSize: '10px', padding: '2px 8px', marginTop: '4px' }}
                     >
                       {order.sync_status === 'synced' ? 'MISA Sync' : 
-                       order.sync_status === 'failed' ? 'Lỗi' : 'Chờ sync'}
+                       order.sync_status === 'failed' ? 'Lỗi' :
+                       (order.sync_status === 'submitted' || order.sync_status === 'submitting') ? 'Chờ xác nhận' : 'Chờ sync'}
                     </span>
                   </div>
                 </div>
