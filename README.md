@@ -6,7 +6,7 @@ Web app CRM nhỏ, tích hợp **MISA AMIS Kế toán**. App lấy danh sách kh
 - **Frontend:** React 19 + Vite.
 
 ## Yêu cầu
-- Node.js **20.19+** hoặc **22.12+**
+- Node.js **20.19+** hoặc **22.12+**. Khuyến nghị **Node 24 (npm 11)**: các file `package-lock.json` được tạo bằng npm 11. `npm ci` của npm 10 báo lockfile của frontend thiếu một số dependency tuỳ chọn.
 
 ## Chạy nhanh
 
