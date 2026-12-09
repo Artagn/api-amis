@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Trang **Báo Cáo** bán hàng: lọc theo kỳ (tháng này, tháng trước, quý, năm, tất cả hoặc tự chọn ngày); 4 chỉ số tổng (doanh số, số đơn, giá trị đơn trung bình, còn phải thu); tỷ lệ đã thu; biểu đồ doanh số theo ngày (kỳ ≤ 62 ngày) hoặc theo tháng, có bảng số liệu; xếp hạng theo khách hàng, sản phẩm, nhân viên. Nút **Xuất Excel** tải file 6 sheet. API: `GET /api/reports/sales` và `GET /api/reports/sales/export` (`?from=&to=` dạng YYYY-MM-DD).
 - File Excel mẫu cho sổ phụ (`frontend/public/mau-so-phu-ngan-hang.xlsx`), tải từ nút **Tải file mẫu** trong cửa sổ Nhập sổ phụ. Sheet đầu chỉ có dòng tiêu đề (cột ngày định dạng văn bản để Excel không đảo ngày/tháng), sheet thứ hai có hướng dẫn và ví dụ. Sinh lại bằng `node scripts/make-statement-template.mjs`.
 - Nút **Kiểm tra kết nối** trong Cài đặt thử ngay thông tin đang nhập trong form mà không lưu (`POST /api/config/test` nhận `{ app_id, access_code, org_company_code, env }`). Nhập sai không còn ghi đè cấu hình đang chạy tốt; gọi không kèm body thì vẫn kiểm tra cấu hình đã lưu.
 - `run.bat` chạy một lần là dùng được (`scripts/setup.mjs`): kiểm tra Node, tự cài thư viện khi cần, tạo `backend/.env` và API key, khởi động backend + frontend rồi mở trình duyệt. `.gitattributes` giữ CRLF cho file `.bat`.
