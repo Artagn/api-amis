@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Mọi endpoint `/api/*` (trừ webhook MISA) yêu cầu header `X-API-Key` (`CRM_API_KEY`, tự sinh vào `.env`); CORS giới hạn theo `CORS_ORIGINS`.
+- `POST /api/callback` luôn bắt buộc chữ ký HMAC với `MISA_CALLBACK_SECRET`, không còn phụ thuộc `env` lưu trong DB (trước đây có thể đổi `env` sang `test` qua API để gửi callback không chữ ký). Bỏ log chữ ký tính được và toàn bộ payload.
+- Simulation Panel chuyển sang endpoint có xác thực `POST /api/orders/:id/simulate-callback`.
+
+### Fixed
+- `crm_db.json` hỏng không còn bị thay bằng DB rỗng (gây mất toàn bộ đơn hàng ở lần ghi kế tiếp); server chặn đọc/ghi (503) và lưu bản sao file hỏng.
+- Kiểm tra đầu vào cho đơn hàng, cấu hình và callback: chặn số lượng âm/0, giá trị không phải số, ngày sai, `env` lạ, `order_code` trùng (409), `timestamp` sai hoặc ở quá xa trong tương lai.
+- `ENCRYPTION_KEY` sai định dạng giờ báo lỗi rõ ràng khi khởi động.
+
 ### Added
 - Thêm trường Đơn đặt hàng nâng cao: Người nhận hàng, Diễn giải, Nhân viên bán hàng, Điều khoản thanh toán, Số ngày được nợ, Ngày đơn hàng, Số đơn hàng, Hạn giao hàng.
 - Bổ sung chọn Kho hàng (Warehouse) cho từng dòng sản phẩm.

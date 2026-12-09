@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { ShoppingBag, CheckCircle, AlertCircle, RefreshCw, ChevronRight, PackageOpen } from 'lucide-react';
 
-const BACKEND_URL = 'http://localhost:5000/api';
+import { apiFetch } from '../api';
 
 function Dashboard({ setCurrentPage }) {
   const [orders, setOrders] = useState([]);
@@ -18,11 +18,11 @@ function Dashboard({ setCurrentPage }) {
     setError('');
     try {
       // Fetch orders
-      const ordersRes = await fetch(`${BACKEND_URL}/orders`);
+      const ordersRes = await apiFetch(`/orders`);
       const ordersData = await ordersRes.json();
       
       // Fetch inventory (using cached version at backend)
-      const inventoryRes = await fetch(`${BACKENDURL_MISA()}/inventory`);
+      const inventoryRes = await apiFetch(`/inventory`);
       const inventoryData = await inventoryRes.json();
       
       if (ordersData.success) setOrders(ordersData.data);
@@ -35,7 +35,6 @@ function Dashboard({ setCurrentPage }) {
     }
   };
 
-  const BACKENDURL_MISA = () => BACKEND_URL;
 
   // Compute stats
   const totalOrders = orders.length;

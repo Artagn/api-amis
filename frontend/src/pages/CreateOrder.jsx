@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Trash, FileText, Send, AlertTriangle, ArrowLeft } from 'lucide-react';
 
-const BACKEND_URL = 'http://localhost:5000/api';
+import { apiFetch } from '../api';
 
 function CreateOrder({ setCurrentPage }) {
   // Master lists loaded from MISA
@@ -57,20 +57,20 @@ function CreateOrder({ setCurrentPage }) {
     setError('');
     try {
       // Fetch customers & inventory, bypassing cache to get real-time stock levels
-      const custRes = await fetch(`${BACKEND_URL}/customers?reload=true`);
+      const custRes = await apiFetch(`/customers?reload=true`);
       const custData = await custRes.json();
       
-      const invRes = await fetch(`${BACKEND_URL}/inventory?reload=true`);
+      const invRes = await apiFetch(`/inventory?reload=true`);
       const invData = await invRes.json();
       
       // Fetch employees, payment terms, warehouses
-      const empRes = await fetch(`${BACKEND_URL}/employees`);
+      const empRes = await apiFetch(`/employees`);
       const empData = await empRes.json();
       
-      const ptRes = await fetch(`${BACKEND_URL}/payment-terms`);
+      const ptRes = await apiFetch(`/payment-terms`);
       const ptData = await ptRes.json();
       
-      const whRes = await fetch(`${BACKEND_URL}/warehouses`);
+      const whRes = await apiFetch(`/warehouses`);
       const whData = await whRes.json();
       
       if (custData.success) setCustomers(custData.data);
@@ -227,7 +227,7 @@ function CreateOrder({ setCurrentPage }) {
     };
 
     try {
-      const response = await fetch(`${BACKEND_URL}/orders`, {
+      const response = await apiFetch(`/orders`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)

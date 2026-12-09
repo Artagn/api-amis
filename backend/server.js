@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import crypto from 'crypto';
-import { getDb, updateDb } from './db.js';
+import { getDb, updateDb, getOrCreateEnvSecret, DbCorruptedError } from './db.js';
 import { 
   getCustomers, 
   getInventory, 
@@ -10,12 +10,67 @@ import {
   getPaymentTerms, 
   getWarehouses 
 } from './misaClient.js';
+import { validateOrderInput, validateConfigInput, validateCallbackPayload } from './validation.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-app.use(cors());
-app.use(express.json());
+// --- SECURITY CONFIGURATION ---
+
+// API key required for every /api route except the signed MISA webhook.
+// Generated into .env on first start if missing; the frontend asks for it once.
+const CRM_API_KEY = getOrCreateEnvSecret('CRM_API_KEY', 24);
+
+// Browser origins allowed to call this API (comma separated).
+const CORS_ORIGINS = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173')
+  .split(',')
+  .map(s => s.trim())
+  .filter(Boolean);
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function sendError(res, error) {
+  if (error instanceof DbCorruptedError) {
+    return res.status(503).json({ success: false, error: error.message });
+  }
+  const status = error.status || 500;
+  return res.status(status).json({ success: false, error: error.message });
+}
+
+function safeEqualStrings(a, b) {
+  // Hash first so lengths always match and timingSafeEqual never throws.
+  const ha = crypto.createHash('sha256').update(String(a)).digest();
+  const hb = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+app.use(cors({
+  origin(origin, callback) {
+    // Requests without an Origin header (server-to-server webhooks, curl) are not
+    // subject to CORS; they are still protected by the API key / HMAC checks.
+    if (!origin || CORS_ORIGINS.includes(origin)) return callback(null, true);
+    return callback(null, false);
+  },
+  allowedHeaders: ['Content-Type', 'X-API-Key']
+}));
+app.use(express.json({ limit: '1mb' }));
+
+app.use('/api', (req, res, next) => {
+  if (req.method === 'OPTIONS') return next();
+  // The MISA webhook authenticates with its HMAC signature instead.
+  if (req.method === 'POST' && req.path === '/callback') return next();
+
+  const provided = req.get('x-api-key');
+  if (!provided || !safeEqualStrings(provided, CRM_API_KEY)) {
+    return res.status(401).json({ success: false, error: 'Unauthorized: missing or invalid API key.', code: 'API_KEY_REQUIRED' });
+  }
+  return next();
+});
 
 // In-memory cache for MISA data to make CRM snappy
 let cachedCustomers = [];
@@ -62,18 +117,22 @@ app.get('/api/config', async (req, res) => {
     }
     res.json({ success: true, data: config });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendError(res, error);
   }
 });
 
 app.post('/api/config', async (req, res) => {
   try {
-    const { app_id, access_code, org_company_code, env } = req.body;
-    
+    const { errors, value } = validateConfigInput(req.body);
+    if (errors.length > 0) {
+      return res.status(400).json({ success: false, error: errors.join(' ') });
+    }
+    const { app_id, access_code, org_company_code, env } = value;
+
     await updateDb(async (db) => {
-      db.config.app_id = app_id || '';
+      db.config.app_id = app_id;
       db.config.org_company_code = org_company_code;
-      db.config.env = env || 'test';
+      db.config.env = env;
       
       // Only update if new code is provided (not the masked placeholder)
       if (access_code && access_code !== '************************') {
@@ -88,7 +147,7 @@ app.post('/api/config', async (req, res) => {
 
     res.json({ success: true, message: 'Configuration saved successfully.' });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendError(res, error);
   }
 });
 
@@ -121,7 +180,7 @@ app.get('/api/customers', async (req, res) => {
     }
     res.json({ success: true, data: cachedCustomers, lastSyncTime });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendError(res, error);
   }
 });
 
@@ -135,7 +194,7 @@ app.get('/api/inventory', async (req, res) => {
     }
     res.json({ success: true, data: cachedInventory, lastSyncTime });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendError(res, error);
   }
 });
 
@@ -149,7 +208,7 @@ app.get('/api/employees', async (req, res) => {
     }
     res.json({ success: true, data: cachedEmployees, lastSyncTime });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendError(res, error);
   }
 });
 
@@ -163,7 +222,7 @@ app.get('/api/payment-terms', async (req, res) => {
     }
     res.json({ success: true, data: cachedPaymentTerms, lastSyncTime });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendError(res, error);
   }
 });
 
@@ -177,7 +236,7 @@ app.get('/api/warehouses', async (req, res) => {
     }
     res.json({ success: true, data: cachedWarehouses, lastSyncTime });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendError(res, error);
   }
 });
 
@@ -198,22 +257,24 @@ app.get('/api/orders', async (req, res) => {
     })).sort((a, b) => new Date(b.order_date) - new Date(a.order_date));
     res.json({ success: true, data: sortedOrders });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendError(res, error);
   }
 });
 
 app.post('/api/orders', async (req, res) => {
   try {
-    const { 
-      order_code, 
-      customer_id, 
-      customer_name, 
-      customer_code, 
-      order_date, 
-      items, 
+    const { errors, value } = validateOrderInput(req.body);
+    if (errors.length > 0) {
+      return res.status(400).json({ success: false, error: errors.join(' ') });
+    }
+    const {
+      order_code,
+      customer_id,
+      customer_name,
+      customer_code,
+      order_date,
+      items,
       syncImmediately,
-      
-      // New fields from request body
       delivery_date,
       employee_id,
       employee_code,
@@ -224,11 +285,7 @@ app.post('/api/orders', async (req, res) => {
       due_day,
       journal_memo,
       receiver
-    } = req.body;
-    
-    if (!order_code || !customer_id || !items || items.length === 0) {
-      return res.status(400).json({ success: false, error: 'Missing required order fields.' });
-    }
+    } = value;
 
     const orderId = crypto.randomUUID();
     const newOrder = {
@@ -283,8 +340,11 @@ app.post('/api/orders', async (req, res) => {
       last_callback_at: null
     };
 
-    // Save order locally
+    // Save order locally (uniqueness checked inside the DB lock to avoid races)
     await updateDb(async (db) => {
+      if (db.orders.some(o => o.order_code === order_code)) {
+        throw new HttpError(409, `Order code "${order_code}" already exists.`);
+      }
       db.orders.push(newOrder);
     });
 
@@ -320,7 +380,7 @@ app.post('/api/orders', async (req, res) => {
 
     res.json({ success: true, data: newOrder });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendError(res, error);
   }
 });
 
@@ -361,181 +421,177 @@ app.post('/api/orders/:id/sync', async (req, res) => {
       res.json({ success: false, error: syncError.message });
     }
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendError(res, error);
   }
 });
 
-// 5. Callback Webhook Endpoint
-app.post('/api/callback', async (req, res) => {
-  try {
-    console.log('[Callback Webhook] Received payload:', JSON.stringify(req.body, null, 2));
+// 5. Callbacks
 
-    const db = await getDb();
-    const isProd = db.config.env === 'prod';
-    const signature = req.headers['x-misa-signature'];
+/**
+ * Apply a validated callback payload to an order (mutates `order`).
+ * Returns false when the payload is older than the last applied callback.
+ */
+function applyCallbackToOrder(order, cb) {
+  // Idempotency / ordering: ignore payloads not newer than the last applied one
+  if (order.last_callback_at) {
+    const lastTime = new Date(order.last_callback_at).getTime();
+    if (cb.payloadTime <= lastTime) {
+      console.log(`[Callback] Ignored outdated payload for order ${order.order_code} (payload time: ${new Date(cb.payloadTime).toISOString()} <= last callback time: ${new Date(lastTime).toISOString()})`);
+      return false;
+    }
+  }
 
-    // Resolve signature key source
-    let secret = process.env.MISA_CALLBACK_SECRET || '';
-    if (isProd && !secret) {
-      const auditMsg = `[Callback Webhook Audit] Missing MISA_CALLBACK_SECRET on production! Rejecting callback. Timestamp: ${new Date().toISOString()}, IP: ${req.ip}`;
-      console.error(auditMsg);
-      return res.status(401).json({ success: false, error: 'Unauthorized: Callback secret not configured in production' });
+  order.last_callback_at = new Date(cb.payloadTime).toISOString();
+
+  if (cb.callback_type === 'delivery_sim') {
+    // Delivery/status update
+    if (cb.order_status !== undefined && order.order_status !== 3) {
+      order.order_status = cb.order_status;
     }
 
-    if (!secret) {
-      secret = db.config.app_id || '';
+    if (cb.items) {
+      cb.items.forEach(simItem => {
+        const lineItem = order.items.find(i =>
+          (simItem.item_id && i.item_id === simItem.item_id) ||
+          (simItem.item_code && i.item_code === simItem.item_code)
+        );
+        if (lineItem) {
+          if (simItem.quantity_delivered !== undefined) {
+            lineItem.quantity_delivered = simItem.quantity_delivered;
+            lineItem.quantity_remain = Math.max(0, lineItem.quantity - lineItem.quantity_delivered);
+          }
+          if (simItem.status !== undefined) {
+            lineItem.status = simItem.status;
+          }
+        }
+      });
     }
 
-    // Strict signature checking for production security auditing
-    if (signature) {
-      const calculated = crypto.createHmac('sha256', secret).update(JSON.stringify(req.body)).digest('hex');
-      const calculatedBuf = Buffer.from(calculated, 'hex');
-      const signatureBuf = Buffer.from(signature, 'hex');
-      
-      const isMatch = (calculatedBuf.length === signatureBuf.length) && crypto.timingSafeEqual(calculatedBuf, signatureBuf);
+    // Automatic derive delivery_status (excluding invalid quantity items with quantity <= 0)
+    const validItems = order.items.filter(i => i.quantity > 0);
+    const totalItems = validItems.length;
 
-      if (!isMatch) {
-        const auditMsg = `[Callback Webhook Audit] Signature mismatch! Timestamp: ${new Date().toISOString()}, IP: ${req.ip}, Calculated: ${calculated}, Header: ${signature}`;
-        console.warn(auditMsg);
-        if (isProd) {
-          return res.status(401).json({ success: false, error: 'Unauthorized: Invalid signature' });
+    if (totalItems === 0) {
+      order.delivery_status = 0;
+    } else {
+      const fullyDeliveredItems = validItems.filter(i => (i.quantity_delivered || 0) >= i.quantity).length;
+      const nonDeliveredItems = validItems.filter(i => (i.quantity_delivered || 0) === 0).length;
+
+      if (fullyDeliveredItems === totalItems) {
+        order.delivery_status = 2; // Đã giao đủ
+        if (cb.order_status === undefined && order.order_status !== 3) {
+          order.order_status = 2; // Hoàn thành
+        }
+      } else if (nonDeliveredItems === totalItems) {
+        order.delivery_status = 0; // Chưa giao
+        if (cb.order_status === undefined && order.order_status === 2) {
+          order.order_status = 1; // Đang thực hiện
         }
       } else {
-        console.log('[Callback Webhook Audit] Signature successfully verified.');
+        order.delivery_status = 1; // Đang giao
+        if (cb.order_status === undefined && order.order_status !== 3) {
+          order.order_status = 1; // Đang thực hiện
+        }
       }
-    } else if (isProd) {
-      const auditMsg = `[Callback Webhook Audit] Missing signature on production! Timestamp: ${new Date().toISOString()}, IP: ${req.ip}`;
-      console.error(auditMsg);
+    }
+
+    console.log(`[Callback] Processed delivery_sim for order ${order.order_code}. Derived delivery_status: ${order.delivery_status}, order_status: ${order.order_status}`);
+    return true;
+  }
+
+  // save_result, or untyped MISA webhook that looks like a save result
+  const isSuccess = cb.status === 'Success' || cb.status === true ||
+    (cb.callback_type === null && !!cb.misa_refid);
+  if (isSuccess) {
+    order.sync_status = 'synced';
+    order.sync_error = '';
+    order.synced_at = new Date().toISOString();
+    if (cb.misa_refid) {
+      order.misa_refid = cb.misa_refid;
+    }
+  } else {
+    order.sync_status = 'failed';
+    order.sync_error = cb.error_message || 'MISA Save failed (asynchronous error).';
+  }
+  console.log(`[Callback] Processed ${cb.callback_type || 'default'} callback for order ${order.order_code}. sync_status: ${order.sync_status}`);
+  return true;
+}
+
+async function processCallback(cb) {
+  let found = false;
+  let applied = false;
+  await updateDb(async (db) => {
+    // Primary: org_refid, fallback: org_refno/order_code
+    const order = db.orders.find(o =>
+      (cb.org_refid && (o.id === cb.org_refid || o.order_code === cb.org_refid)) ||
+      (cb.org_refno && o.order_code === cb.org_refno)
+    );
+    if (!order) return;
+    found = true;
+    applied = applyCallbackToOrder(order, cb);
+  });
+  return { found, applied };
+}
+
+// 5a. Real MISA webhook: ALWAYS requires a valid HMAC-SHA256 signature made with
+// MISA_CALLBACK_SECRET, regardless of the `env` stored in the database (that value
+// can be changed through the API, so it must never weaken authentication).
+app.post('/api/callback', async (req, res) => {
+  try {
+    const secret = process.env.MISA_CALLBACK_SECRET || '';
+    if (!secret) {
+      console.error(`[Callback Audit] Rejected: MISA_CALLBACK_SECRET is not configured. IP: ${req.ip}`);
+      return res.status(503).json({ success: false, error: 'Callback endpoint disabled: MISA_CALLBACK_SECRET is not configured on the server.' });
+    }
+
+    const signature = req.get('x-misa-signature');
+    if (!signature) {
+      console.warn(`[Callback Audit] Rejected: missing signature. IP: ${req.ip}`);
       return res.status(401).json({ success: false, error: 'Unauthorized: Signature missing' });
     }
 
-    const { 
-      callback_type, 
-      org_refid, 
-      org_refno, 
-      misa_refid, 
-      status, 
-      error_message, 
-      timestamp, 
-      items, 
-      order_status, 
-      delivery_status 
-    } = req.body;
-
-    if (!org_refid && !org_refno) {
-      return res.status(400).json({ success: false, error: 'Missing org_refid or org_refno for order identification.' });
+    const calculatedBuf = crypto.createHmac('sha256', secret).update(JSON.stringify(req.body)).digest();
+    const signatureBuf = /^[0-9a-fA-F]{64}$/.test(signature) ? Buffer.from(signature, 'hex') : null;
+    if (!signatureBuf || !crypto.timingSafeEqual(calculatedBuf, signatureBuf)) {
+      console.warn(`[Callback Audit] Rejected: invalid signature. IP: ${req.ip}`);
+      return res.status(401).json({ success: false, error: 'Unauthorized: Invalid signature' });
     }
 
-    const payloadTime = timestamp ? new Date(timestamp).getTime() : Date.now();
+    const { errors, value } = validateCallbackPayload(req.body);
+    if (errors.length > 0) {
+      return res.status(400).json({ success: false, error: errors.join(' ') });
+    }
 
-    await updateDb(async (db) => {
-      // Find the order (primary: org_refid, fallback: org_refno/order_code)
-      const order = db.orders.find(o => o.id === org_refid || o.order_code === org_refno || o.order_code === org_refid);
-      
-      if (!order) {
-        console.warn(`[Callback Webhook] Order not found for org_refid: ${org_refid}, org_refno: ${org_refno}`);
-        return;
-      }
-
-      // Check timestamp to prevent old updates from overwriting newer ones (Idempotency check)
-      if (order.last_callback_at) {
-        const lastTime = new Date(order.last_callback_at).getTime();
-        if (payloadTime <= lastTime) {
-          console.log(`[Callback Webhook] Ignored outdated payload (payload time: ${new Date(payloadTime).toISOString()} <= last callback time: ${new Date(lastTime).toISOString()})`);
-          return;
-        }
-      }
-
-      order.last_callback_at = new Date(payloadTime).toISOString();
-
-      if (callback_type === 'save_result') {
-        // MISA Webhook response for Save async request
-        const isSuccess = status === 'Success' || status === true;
-        if (isSuccess) {
-          order.sync_status = 'synced';
-          order.sync_error = '';
-          order.synced_at = new Date().toISOString();
-          if (misa_refid) {
-            order.misa_refid = misa_refid;
-          }
-        } else {
-          order.sync_status = 'failed';
-          order.sync_error = error_message || 'MISA Save failed (asynchronous error).';
-        }
-        console.log(`[Callback Webhook] Processed save_result for order ${order.order_code}. sync_status: ${order.sync_status}`);
-      } else if (callback_type === 'delivery_sim') {
-        // Simulation webhook for Delivery/Status updates
-        if (order_status !== undefined && order.order_status !== 3) {
-          order.order_status = Number(order_status);
-        }
-        
-        // Update item line quantities and statuses
-        if (items && Array.isArray(items)) {
-          items.forEach(simItem => {
-            const lineItem = order.items.find(i => i.item_id === simItem.item_id || i.item_code === simItem.item_code);
-            if (lineItem) {
-              if (simItem.quantity_delivered !== undefined) {
-                lineItem.quantity_delivered = Number(simItem.quantity_delivered);
-                lineItem.quantity_remain = Math.max(0, lineItem.quantity - lineItem.quantity_delivered);
-              }
-              if (simItem.status !== undefined) {
-                lineItem.status = Number(simItem.status);
-              }
-            }
-          });
-        }
-
-        // Automatic derive delivery_status (excluding invalid quantity items with quantity <= 0)
-        const validItems = order.items.filter(i => i.quantity > 0);
-        const totalItems = validItems.length;
-
-        if (totalItems === 0) {
-          order.delivery_status = 0;
-        } else {
-          const fullyDeliveredItems = validItems.filter(i => (i.quantity_delivered || 0) >= i.quantity).length;
-          const nonDeliveredItems = validItems.filter(i => (i.quantity_delivered || 0) === 0).length;
-
-          if (fullyDeliveredItems === totalItems) {
-            order.delivery_status = 2; // Đã giao đủ
-            if (order_status === undefined && order.order_status !== 3) {
-              order.order_status = 2; // Hoàn thành
-            }
-          } else if (nonDeliveredItems === totalItems) {
-            order.delivery_status = 0; // Chưa giao
-            if (order_status === undefined && order.order_status === 2) {
-              order.order_status = 1; // Đang thực hiện
-            }
-          } else {
-            order.delivery_status = 1; // Đang giao
-            if (order_status === undefined && order.order_status !== 3) {
-              order.order_status = 1; // Đang thực hiện
-            }
-          }
-        }
-
-        console.log(`[Callback Webhook] Processed delivery_sim for order ${order.order_code}. Derived delivery_status: ${order.delivery_status}, order_status: ${order.order_status}`);
-      } else {
-        // Fallback for default MISA webhook if type is not provided but looks like a save result
-        const isSuccess = status === 'Success' || status === true || !!misa_refid;
-        if (isSuccess) {
-          order.sync_status = 'synced';
-          order.sync_error = '';
-          order.synced_at = new Date().toISOString();
-          if (misa_refid) {
-            order.misa_refid = misa_refid;
-          }
-        } else {
-          order.sync_status = 'failed';
-          order.sync_error = error_message || 'MISA Callback failed.';
-        }
-        console.log(`[Callback Webhook] Processed default callback for order ${order.order_code}. sync_status: ${order.sync_status}`);
-      }
-    });
-
-    res.json({ success: true, message: 'Callback processed successfully.' });
+    const { found, applied } = await processCallback(value);
+    if (!found) {
+      console.warn(`[Callback] Order not found for org_refid: ${value.org_refid}, org_refno: ${value.org_refno}`);
+    }
+    res.json({ success: true, message: 'Callback processed successfully.', found, applied });
   } catch (error) {
-    console.error('[Callback Webhook] Error processing callback:', error);
-    res.status(500).json({ success: false, error: error.message });
+    console.error('[Callback] Error processing callback:', error.message);
+    sendError(res, error);
+  }
+});
+
+// 5b. Simulation Panel: same processing, authenticated by the CRM API key
+// (the global /api middleware) instead of a MISA signature.
+app.post('/api/orders/:id/simulate-callback', async (req, res) => {
+  try {
+    const body = { ...(req.body || {}), org_refid: req.params.id };
+    delete body.org_refno;
+    const { errors, value } = validateCallbackPayload(body);
+    if (errors.length > 0) {
+      return res.status(400).json({ success: false, error: errors.join(' ') });
+    }
+
+    const { found, applied } = await processCallback(value);
+    if (!found) {
+      return res.status(404).json({ success: false, error: 'Order not found.' });
+    }
+    console.log(`[Simulation] Callback simulated for order ${req.params.id}.`);
+    res.json({ success: true, message: 'Simulated callback processed.', applied });
+  } catch (error) {
+    sendError(res, error);
   }
 });
 
@@ -544,7 +600,19 @@ app.listen(PORT, () => {
   console.log(`========================================`);
   console.log(`MISA AMIS Mini CRM Backend running`);
   console.log(`URL: http://localhost:${PORT}`);
+  console.log(`API key: CRM_API_KEY in backend/.env (enter it once in the web UI)`);
+  console.log(`Allowed browser origins: ${CORS_ORIGINS.join(', ')}`);
+  if (!process.env.MISA_CALLBACK_SECRET) {
+    console.warn('MISA_CALLBACK_SECRET is not set: POST /api/callback will reject all webhooks.');
+  }
   console.log(`========================================`);
+
+  // Fail loudly at startup if the database file is unreadable (writes stay blocked).
+  getDb().catch(err => {
+    if (err instanceof DbCorruptedError) {
+      console.error('!!! DATABASE CORRUPTED - API will answer 503 until the file is repaired. !!!');
+    }
+  });
 
   // Start background sync scheduler (every 30 minutes)
   // 30 minutes = 30 * 60 * 1000 ms

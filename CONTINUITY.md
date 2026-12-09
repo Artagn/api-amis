@@ -170,7 +170,7 @@ Dùng để lấy số lượng tồn kho thực tế của các vật tư hàng
 Được máy chủ MISA Cloud gọi về (hoặc qua công cụ giả lập/tunnel) để thông báo kết quả ghi chứng từ bất đồng bộ hoặc trạng thái giao hàng thực tế.
 - **Endpoint:** `POST /api/callback`
 - **Headers:** 
-  - `x-misa-signature`: Chữ ký HMAC-SHA256 được tính từ JSON payload của body. Ở môi trường Production (`env === 'prod'`), header này bắt buộc phải có và khớp với mã băm sinh ra bởi khóa bí mật `MISA_CALLBACK_SECRET`.
+  - `x-misa-signature`: Chữ ký HMAC-SHA256 (64 ký tự hex) tính từ JSON payload của body bằng khóa `MISA_CALLBACK_SECRET`. **Luôn bắt buộc**, không phụ thuộc `env` trong DB (giá trị đó có thể đổi qua API nên không được dùng để nới lỏng xác thực). Thiếu `MISA_CALLBACK_SECRET` trên server → endpoint trả 503 và từ chối mọi callback. Endpoint này không yêu cầu `X-API-Key`.
 - **Đầu vào mẫu (Save Result):**
 ```json
 {
@@ -200,13 +200,26 @@ Dùng để lấy số lượng tồn kho thực tế của các vật tư hàng
 }
 ```
 - **Logic nghiệp vụ đặc thù:**
-  1. **Timing-Safe HMAC Validation:** Đối chiếu chữ ký bảo mật bằng `crypto.timingSafeEqual` dạng Hex buffer. Trong môi trường `env === 'prod'`, nếu thiếu biến môi trường `MISA_CALLBACK_SECRET`, hệ thống chặn toàn bộ callback (401 Unauthorized) và cấm tự động fallback về `app_id`.
+  1. **Timing-Safe HMAC Validation:** Đối chiếu chữ ký bằng `crypto.timingSafeEqual`. Thiếu hoặc sai chữ ký → 401 ở mọi môi trường; không fallback về `app_id`.
+  1b. **Validation:** `timestamp` phải là ngày giờ hợp lệ và không vượt quá 5 phút so với giờ server; `order_status` ∈ 0..3; `quantity_delivered` ≥ 0. Payload sai → 400.
   2. **Idempotency Check:** Sử dụng timestamp `last_callback_at` được lưu trên đơn hàng để so sánh với trường `timestamp` của payload. Gói tin cũ hơn hoặc bằng thời gian cập nhật trước đó sẽ bị loại bỏ để tránh chồng lấn gói tin (out-of-order).
   3. **Delivery Status Derivation:** Trạng thái giao hàng của đơn hàng (`delivery_status`) tự động suy diễn từ các dòng sản phẩm có số lượng hợp lệ (`quantity > 0`):
      - Giao đủ: Mọi dòng có `quantity_delivered >= quantity` -> `delivery_status = 2` (Đã giao đủ).
      - Chưa giao: Mọi dòng có `quantity_delivered === 0` -> `delivery_status = 0` (Chưa giao).
      - Đang giao: Các trường hợp còn lại -> `delivery_status = 1` (Đang giao).
   4. **Cancelled Order Safeguard:** Webhook callback không được phép ghi đè trạng thái của đơn hàng đã bị hủy trước đó ở CRM (`order_status === 3`).
+
+### 3.6. Giả lập callback (POST /api/orders/:id/simulate-callback)
+Dùng cho Simulation Panel trên UI. Cùng định dạng payload và logic xử lý như `/api/callback` (không cần `org_refid`/`org_refno`, lấy từ `:id`), nhưng xác thực bằng `X-API-Key` thay vì chữ ký MISA.
+
+### 3.7. Xác thực API nội bộ
+- Mọi endpoint `/api/*` (trừ `POST /api/callback`) yêu cầu header `X-API-Key` khớp `CRM_API_KEY` trong `backend/.env`. Nếu chưa có, server tự sinh khi khởi động lần đầu.
+- Frontend hỏi API key một lần và lưu trong `localStorage` của trình duyệt; key không được nhúng vào bản build.
+- CORS chỉ cho phép các origin trong `CORS_ORIGINS` (mặc định `http://localhost:5173,http://127.0.0.1:5173`).
+- Đầu vào `POST /api/orders` và `POST /api/config` được kiểm tra trong `backend/validation.js` (số lượng > 0, đơn giá ≥ 0, ngày `YYYY-MM-DD`, `env` ∈ test/prod...). `order_code` trùng → 409.
+
+### 3.8. Bảo vệ dữ liệu khi `crm_db.json` hỏng
+Nếu file DB không parse được, server **không** thay bằng DB rỗng nữa: mọi thao tác đọc/ghi bị chặn (API trả 503), file hỏng được giữ nguyên và một bản sao được lưu thành `crm_db.json.corrupt-<thời gian>`. Sửa hoặc khôi phục file rồi khởi động lại server.
 
 ---
 
@@ -316,7 +329,8 @@ Cơ sở dữ liệu cục bộ lưu trữ thông tin dưới cấu trúc sau:
 ### Khởi chạy Backend
 1. Di chuyển vào thư mục `/backend`.
 2. Chạy lệnh: `npm install` để cài các thư viện cần thiết.
-3. Khởi động server: `node server.js` (Server mặc định chạy tại cổng `http://localhost:5000`).
+3. Sao chép `.env.example` thành `.env` và đặt `MISA_CALLBACK_SECRET` (nếu nhận webhook từ MISA). `ENCRYPTION_KEY` và `CRM_API_KEY` sẽ tự sinh nếu để trống.
+4. Khởi động server: `node server.js` (Server mặc định chạy tại cổng `http://localhost:5000`). Mở UI và nhập giá trị `CRM_API_KEY` khi được hỏi.
 
 ### Khởi chạy Frontend
 1. Di chuyển vào thư mục `/frontend`.

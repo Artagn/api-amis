@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { RefreshCw, Search, Send, AlertTriangle, CheckCircle, HelpCircle, Eye, EyeOff } from 'lucide-react';
 
-const BACKEND_URL = 'http://localhost:5000/api';
+import { apiFetch } from '../api';
 
 const ORDER_STATUS_LABELS = {
   0: 'Chưa thực hiện',
@@ -58,7 +58,7 @@ function Orders() {
     setLoading(true);
     setError('');
     try {
-      const response = await fetch(`${BACKEND_URL}/orders`);
+      const response = await apiFetch(`/orders`);
       const resData = await response.json();
       if (resData.success) {
         setOrders(resData.data);
@@ -76,7 +76,7 @@ function Orders() {
   const handleSync = async (orderId) => {
     setSyncingId(orderId);
     try {
-      const response = await fetch(`${BACKEND_URL}/orders/${orderId}/sync`, {
+      const response = await apiFetch(`/orders/${orderId}/sync`, {
         method: 'POST'
       });
       const resData = await response.json();
@@ -128,7 +128,7 @@ function Orders() {
     }
 
     try {
-      const response = await fetch(`${BACKEND_URL}/callback`, {
+      const response = await apiFetch(`/orders/${selectedOrder.id}/simulate-callback`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)

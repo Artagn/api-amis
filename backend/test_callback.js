@@ -1,30 +1,50 @@
+// Integration tests against a RUNNING backend (started from this folder so both
+// processes share backend/.env). Requires CRM_API_KEY and MISA_CALLBACK_SECRET.
 import axios from 'axios';
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
+import dotenv from 'dotenv';
 
-const BASE_URL = 'http://localhost:5000/api';
-const DB_FILE = path.resolve('crm_db.json');
+dotenv.config();
 
-// Read app_id from DB config for signature keying
-let appId = 'e775ca2b-e5e1-4c79-86c0-986b315ac762';
-try {
-  if (fs.existsSync(DB_FILE)) {
-    const dbContent = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8'));
-    if (dbContent.config && dbContent.config.app_id) {
-      appId = dbContent.config.app_id;
-    }
+const BASE_URL = process.env.TEST_BASE_URL || 'http://localhost:5000/api';
+const API_KEY = process.env.CRM_API_KEY;
+const CALLBACK_SECRET = process.env.MISA_CALLBACK_SECRET;
+
+if (!API_KEY || !CALLBACK_SECRET) {
+  console.error('CRM_API_KEY and MISA_CALLBACK_SECRET must be set (in backend/.env) to run these tests.');
+  process.exit(1);
+}
+
+// All non-webhook calls are authenticated with the API key
+axios.defaults.headers.common['X-API-Key'] = API_KEY;
+
+let failures = 0;
+function check(name, condition, detail) {
+  if (condition) {
+    console.log(`✅ ${name} PASSED`);
+  } else {
+    failures++;
+    console.error(`❌ ${name} FAILED`, detail ?? '');
   }
-} catch (err) {
-  console.warn('[Test Prep] Could not read app_id from crm_db.json, using default test key.', err.message);
+}
+
+async function expectStatus(name, promise, expected) {
+  try {
+    const res = await promise;
+    check(name, res.status === expected, `got HTTP ${res.status}`);
+  } catch (err) {
+    const status = err.response?.status;
+    check(name, status === expected, `got HTTP ${status ?? err.message}: ${JSON.stringify(err.response?.data)}`);
+  }
 }
 
 // Helper to send callback with valid HMAC-SHA256 signature
 async function sendCallback(payload, customSignature = null) {
-  const secret = process.env.MISA_CALLBACK_SECRET || appId;
+  const secret = CALLBACK_SECRET;
   const signature = customSignature !== null ? customSignature : crypto.createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex');
   return axios.post(`${BASE_URL}/callback`, payload, {
     headers: {
+      'X-API-Key': null, // the webhook must not depend on the CRM API key
       'x-misa-signature': signature
     }
   });
@@ -36,18 +56,8 @@ async function runTests() {
   console.log('====================================================');
 
   try {
-    // 0. Save current config to restore at the end of the test run
-    const configRes = await axios.get(`${BASE_URL}/config`);
-    const originalConfig = configRes.data.data;
-    console.log(`Initial environment in DB config: ${originalConfig.env}`);
-
-    // Ensure we run standard tests in 'test' mode
-    console.log('Setting environment to "test" for standard tests...');
-    await axios.post(`${BASE_URL}/config`, {
-      app_id: originalConfig.app_id,
-      org_company_code: originalConfig.org_company_code,
-      env: 'test'
-    });
+    // Callback security no longer depends on the `env` stored in the DB,
+    // so the tests do not touch the server configuration at all.
 
     // 1. Create a clean test order
     console.log('\n[Prep] Creating a mock order for callback verification...');
@@ -98,7 +108,7 @@ async function runTests() {
     if (updatedOrder.sync_status === 'synced' && updatedOrder.misa_refid === misaRefId) {
       console.log('✅ TEST 1 PASSED: sync_status set to synced and misa_refid cached successfully.');
     } else {
-      console.error('❌ TEST 1 FAILED:', updatedOrder);
+      failures++; console.error('❌ TEST 1 FAILED:', updatedOrder);
     }
 
     // ==========================================
@@ -122,7 +132,7 @@ async function runTests() {
     if (updatedOrder.sync_status === 'failed' && updatedOrder.sync_error.includes('Database Lock Timeout')) {
       console.log('✅ TEST 1.5 PASSED: failed status and sync_error mapped correctly.');
     } else {
-      console.error('❌ TEST 1.5 FAILED:', updatedOrder);
+      failures++; console.error('❌ TEST 1.5 FAILED:', updatedOrder);
     }
 
     // Reset status to synced for delivery tests
@@ -168,7 +178,7 @@ async function runTests() {
     ) {
       console.log('✅ TEST 2 PASSED: quantity_delivered = 4, quantity_remain = 6, delivery_status = 1 (Đang giao), order_status = 1 (Đang thực hiện).');
     } else {
-      console.error('❌ TEST 2 FAILED:', updatedOrder);
+      failures++; console.error('❌ TEST 2 FAILED:', updatedOrder);
     }
 
     // ==========================================
@@ -198,7 +208,7 @@ async function runTests() {
     if (updatedOrder.items[0].quantity_delivered === 4) {
       console.log('✅ TEST 3 PASSED: Outdated payload ignored successfully. Delivered quantity remains 4.');
     } else {
-      console.error('❌ TEST 3 FAILED: Outdated payload overrode database!', updatedOrder);
+      failures++; console.error('❌ TEST 3 FAILED: Outdated payload overrode database!', updatedOrder);
     }
 
     // ==========================================
@@ -245,104 +255,107 @@ async function runTests() {
     ) {
       console.log('✅ TEST 4 PASSED: Mutex queue kept DB consistent. Final delivery state derived as 2 (Đã giao đủ).');
     } else {
-      console.error('❌ TEST 4 FAILED:', updatedOrder);
+      failures++; console.error('❌ TEST 4 FAILED:', updatedOrder);
     }
     // ==========================================
-    // TEST 5: Production Mode Signature Auditing (Negative Tests)
+    // TEST 5: Webhook signature is always required (independent of DB env)
     // ==========================================
-    console.log('\n[Test 5] Running negative security test cases in production mode...');
-    
-    // Switch DB env to 'prod'
-    console.log('Switching environment to production (prod)...');
-    await axios.post(`${BASE_URL}/config`, {
-      app_id: originalConfig.app_id,
-      org_company_code: originalConfig.org_company_code,
-      env: 'prod'
-    });
-    
-    // Verify env is prod
-    let verifyConfigRes = await axios.get(`${BASE_URL}/config`);
-    console.log(`Environment switched to: ${verifyConfigRes.data.data.env}`);
-
+    console.log('\n[Test 5] Webhook authentication...');
     const test5Payload = {
       callback_type: 'save_result',
       org_refid: testOrder.id,
       org_refno: testOrder.order_code,
       status: 'Success',
-      misa_refid: misaRefId,
-      timestamp: new Date().toISOString()
+      misa_refid: 'FAKE-REFID',
+      timestamp: new Date(Date.now() + 60000).toISOString()
     };
+    const noKey = { headers: { 'X-API-Key': null } };
 
-    // Sub-case 5.1: Missing signature in prod mode
-    console.log('\n[Test 5.1] Sending payload with MISSING signature in prod mode...');
-    try {
-      await axios.post(`${BASE_URL}/callback`, test5Payload);
-      console.error('❌ TEST 5.1 FAILED: Server accepted payload without signature in production mode!');
-    } catch (err) {
-      if (err.response && err.response.status === 401) {
-        console.log('✅ TEST 5.1 PASSED: Missing signature correctly returned 401.');
-      } else {
-        console.error('❌ TEST 5.1 FAILED: Unexpected error:', err.message);
-      }
+    await expectStatus('TEST 5.1 missing signature -> 401',
+      axios.post(`${BASE_URL}/callback`, test5Payload, noKey), 401);
+    await expectStatus('TEST 5.2 malformed signature -> 401',
+      sendCallback(test5Payload, 'invalid-signature-value-here'), 401);
+    await expectStatus('TEST 5.3 signature with wrong secret (e.g. app_id) -> 401',
+      sendCallback(test5Payload, crypto.createHmac('sha256', 'some-app-id').update(JSON.stringify(test5Payload)).digest('hex')), 401);
+
+    // Downgrading env through the config API must not re-open the webhook
+    const cfg = (await axios.get(`${BASE_URL}/config`)).data.data;
+    if (cfg.org_company_code) {
+      await axios.post(`${BASE_URL}/config`, { app_id: cfg.app_id, org_company_code: cfg.org_company_code, env: 'test' });
+      await expectStatus('TEST 5.4 env=test still rejects unsigned webhook -> 401',
+        axios.post(`${BASE_URL}/callback`, test5Payload, noKey), 401);
+      await axios.post(`${BASE_URL}/config`, { app_id: cfg.app_id, org_company_code: cfg.org_company_code, env: cfg.env });
+    } else {
+      console.log('ℹ️ TEST 5.4 skipped (no MISA config saved yet).');
     }
 
-    // Sub-case 5.2: Invalid signature in prod mode
-    console.log('\n[Test 5.2] Sending payload with INVALID signature in prod mode...');
-    try {
-      await axios.post(`${BASE_URL}/callback`, test5Payload, {
-        headers: {
-          'x-misa-signature': 'invalid-signature-value-here'
-        }
-      });
-      console.error('❌ TEST 5.2 FAILED: Server accepted payload with invalid signature in production mode!');
-    } catch (err) {
-      if (err.response && err.response.status === 401) {
-        console.log('✅ TEST 5.2 PASSED: Invalid signature correctly returned 401.');
-      } else {
-        console.error('❌ TEST 5.2 FAILED: Unexpected error:', err.message);
-      }
-    }
+    ordersRes = await axios.get(`${BASE_URL}/orders`);
+    updatedOrder = ordersRes.data.data.find(o => o.id === testOrder.id);
+    check('TEST 5.5 rejected webhooks did not modify the order', updatedOrder.misa_refid !== 'FAKE-REFID', updatedOrder);
 
-    // Sub-case 5.3: Fallback to app_id is blocked in prod mode (if MISA_CALLBACK_SECRET is not set)
-    console.log('\n[Test 5.3] Verification that fallback to app_id is blocked in prod mode...');
-    const appIdSignature = crypto.createHmac('sha256', appId).update(JSON.stringify(test5Payload)).digest('hex');
-    try {
-      await axios.post(`${BASE_URL}/callback`, test5Payload, {
-        headers: {
-          'x-misa-signature': appIdSignature
-        }
-      });
-      if (process.env.MISA_CALLBACK_SECRET) {
-        console.log('ℹ️ MISA_CALLBACK_SECRET is configured on the test runner, so signature signed with appId is invalid. Passed.');
-      } else {
-        console.error('❌ TEST 5.3 FAILED: Server accepted app_id signature in prod mode when MISA_CALLBACK_SECRET is missing!');
-      }
-    } catch (err) {
-      if (err.response && err.response.status === 401) {
-        console.log('✅ TEST 5.3 PASSED: Fallback to app_id signature was rejected (returns 401).');
-      } else {
-        console.error('❌ TEST 5.3 FAILED: Unexpected error:', err.message);
-      }
-    }
+    // ==========================================
+    // TEST 6: CRM API key
+    // ==========================================
+    console.log('\n[Test 6] API key enforcement...');
+    await expectStatus('TEST 6.1 GET /orders without API key -> 401',
+      axios.get(`${BASE_URL}/orders`, noKey), 401);
+    await expectStatus('TEST 6.2 POST /config with wrong API key -> 401',
+      axios.post(`${BASE_URL}/config`, { org_company_code: 'x', env: 'test' }, { headers: { 'X-API-Key': 'wrong' } }), 401);
+    await expectStatus('TEST 6.3 simulate-callback without API key -> 401',
+      axios.post(`${BASE_URL}/orders/${testOrder.id}/simulate-callback`, { callback_type: 'delivery_sim' }, noKey), 401);
 
-    // Restore original config
-    console.log('\nRestoring original configuration environment...');
-    await axios.post(`${BASE_URL}/config`, {
-      app_id: originalConfig.app_id,
-      org_company_code: originalConfig.org_company_code,
-      env: originalConfig.env
+    // ==========================================
+    // TEST 7: Input validation
+    // ==========================================
+    console.log('\n[Test 7] Input validation...');
+    const baseOrder = {
+      customer_id: 'c-1',
+      items: [{ item_id: 'i-1', quantity: 1, price: 100 }]
+    };
+    await expectStatus('TEST 7.1 negative quantity -> 400',
+      axios.post(`${BASE_URL}/orders`, { ...baseOrder, order_code: `NEG-${Date.now()}`, items: [{ item_id: 'i-1', quantity: -5, price: 100 }] }), 400);
+    await expectStatus('TEST 7.2 non-numeric price -> 400',
+      axios.post(`${BASE_URL}/orders`, { ...baseOrder, order_code: `NAN-${Date.now()}`, items: [{ item_id: 'i-1', quantity: 1, price: 'abc' }] }), 400);
+    await expectStatus('TEST 7.3 invalid order_date -> 400',
+      axios.post(`${BASE_URL}/orders`, { ...baseOrder, order_code: `DATE-${Date.now()}`, order_date: '2026-13-45' }), 400);
+    await expectStatus('TEST 7.4 duplicate order_code -> 409',
+      axios.post(`${BASE_URL}/orders`, { ...baseOrder, order_code: testOrder.order_code }), 409);
+    await expectStatus('TEST 7.5 config with invalid env -> 400',
+      axios.post(`${BASE_URL}/config`, { org_company_code: 'x', env: 'staging' }), 400);
+    await expectStatus('TEST 7.6 callback with invalid timestamp -> 400',
+      sendCallback({ callback_type: 'delivery_sim', org_refid: testOrder.id, timestamp: 'garbage' }), 400);
+    await expectStatus('TEST 7.7 callback with far-future timestamp -> 400',
+      sendCallback({ callback_type: 'delivery_sim', org_refid: testOrder.id, timestamp: new Date(Date.now() + 365 * 86400000).toISOString() }), 400);
+    await expectStatus('TEST 7.8 callback with negative quantity_delivered -> 400',
+      sendCallback({ callback_type: 'delivery_sim', org_refid: testOrder.id, items: [{ item_id: '41241dd9-2a6d-4a6a-b14f-6449e389b0cc', quantity_delivered: -1 }] }), 400);
+
+    // ==========================================
+    // TEST 8: Authenticated simulation endpoint (used by the UI panel)
+    // ==========================================
+    console.log('\n[Test 8] Simulation endpoint...');
+    const simOrder = (await axios.post(`${BASE_URL}/orders`, { ...baseOrder, order_code: `SIM-${Date.now()}`, items: [{ item_id: 'sim-item', quantity: 4, price: 10 }] })).data.data;
+    await axios.post(`${BASE_URL}/orders/${simOrder.id}/simulate-callback`, {
+      callback_type: 'delivery_sim',
+      timestamp: new Date().toISOString(),
+      items: [{ item_id: 'sim-item', quantity_delivered: 4 }]
     });
-    console.log('Configuration restored.');
+    ordersRes = await axios.get(`${BASE_URL}/orders`);
+    updatedOrder = ordersRes.data.data.find(o => o.id === simOrder.id);
+    check('TEST 8.1 simulated delivery applied', updatedOrder.delivery_status === 2 && updatedOrder.items[0].quantity_remain === 0, updatedOrder);
+    await expectStatus('TEST 8.2 simulate on unknown order -> 404',
+      axios.post(`${BASE_URL}/orders/does-not-exist/simulate-callback`, { callback_type: 'delivery_sim' }), 404);
 
     console.log('\n====================================================');
-    console.log('ALL TESTS COMPLETED SUCCESSFULLY!');
+    console.log(failures === 0 ? 'ALL TESTS PASSED!' : `${failures} CHECK(S) FAILED`);
     console.log('====================================================');
   } catch (error) {
+    failures++;
     console.error('\n❌ TEST RUN CRASHED:', error.message);
     if (error.response) {
       console.error('Server response:', error.response.data);
     }
   }
+  process.exit(failures === 0 ? 0 : 1);
 }
 
 runTests();

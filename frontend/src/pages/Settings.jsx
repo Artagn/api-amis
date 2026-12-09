@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Settings as SettingsIcon, Save, Key, RefreshCw, CheckCircle, AlertTriangle } from 'lucide-react';
 
-const BACKEND_URL = 'http://localhost:5000/api';
+import { apiFetch } from '../api';
 
 function Settings({ onConfigSaved }) {
   const [appId, setAppId] = useState('');
@@ -24,7 +24,7 @@ function Settings({ onConfigSaved }) {
     setLoading(true);
     setAlertMsg({ type: '', text: '' });
     try {
-      const response = await fetch(`${BACKEND_URL}/config`);
+      const response = await apiFetch(`/config`);
       const resData = await response.json();
       if (resData.success && resData.data) {
         setAppId(resData.data.app_id || '');
@@ -53,7 +53,7 @@ function Settings({ onConfigSaved }) {
     };
 
     try {
-      const response = await fetch(`${BACKEND_URL}/config`, {
+      const response = await apiFetch(`/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -79,7 +79,7 @@ function Settings({ onConfigSaved }) {
     setAlertMsg({ type: '', text: '' });
     
     try {
-      const response = await fetch(`${BACKEND_URL}/config/test`, {
+      const response = await apiFetch(`/config/test`, {
         method: 'POST'
       });
       const resData = await response.json();
