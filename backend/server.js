@@ -7,7 +7,8 @@ import {
   getInventory,
   syncOrderToMisa,
   getPaymentTerms,
-  getWarehouses
+  getWarehouses,
+  testConnection
 } from './misaClient.js';
 import {
   validateOrderInput,
@@ -131,13 +132,16 @@ async function reloadAccountObjects() {
 // REST Endpoints
 
 // 1. Connection Configurations
+// Placeholder sent to the UI instead of the stored access code
+const ACCESS_CODE_MASK = '************************';
+
 app.get('/api/config', async (req, res) => {
   try {
     const db = await getDb();
     // Return config but mask access_code for safety in transmission
     const config = { ...db.config };
     if (config.access_code) {
-      config.access_code = '************************';
+      config.access_code = ACCESS_CODE_MASK;
       config.has_access_code = true;
     } else {
       config.has_access_code = false;
@@ -162,7 +166,7 @@ app.post('/api/config', async (req, res) => {
       db.config.env = env;
       
       // Only update if new code is provided (not the masked placeholder)
-      if (access_code && access_code !== '************************') {
+      if (access_code && access_code !== ACCESS_CODE_MASK) {
         db.config.access_code = access_code;
       }
     });
@@ -178,22 +182,47 @@ app.post('/api/config', async (req, res) => {
   }
 });
 
-// Test Connection Endpoint
+/** HTTP status / MISA message for a failed connection test, in plain words. */
+function describeConnectionError(error) {
+  const status = error.response?.status;
+  if (status) return `MISA trả về HTTP ${status}. Kiểm tra lại app_id, mã kết nối, mã công ty và môi trường (Test/Production).`;
+  if (error.code === 'ECONNABORTED') return 'Hết thời gian chờ MISA phản hồi. Kiểm tra kết nối mạng.';
+  return error.message;
+}
+
+// Test Connection Endpoint.
+// With a body ({ app_id, access_code, org_company_code, env }) the values typed in
+// the form are tested WITHOUT being saved; access_code may be the masked
+// placeholder, meaning "keep the saved one". Without a body the saved config is tested.
 app.post('/api/config/test', async (req, res) => {
   try {
     console.log('[Server] Testing connection parameters...');
-    // Simply fetch customers to verify credentials & endpoints
-    const { customers } = await getAccountObjects();
-    res.json({ 
-      success: true, 
-      message: 'Connection test passed! Authenticated and retrieved customers.',
-      customerCount: customers.length 
+    const db = await getDb();
+    let config = db.config;
+    const fromForm = req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0;
+    if (fromForm) {
+      const { errors, value } = validateConfigInput(req.body);
+      if (errors.length > 0) {
+        return res.status(400).json({ success: false, error: errors.join(' ') });
+      }
+      const typedCode = value.access_code && value.access_code !== ACCESS_CODE_MASK ? value.access_code : null;
+      config = { ...value, access_code: typedCode || db.config.access_code };
+    }
+    if (!config.access_code || !config.org_company_code) {
+      return res.json({ success: false, error: 'Chưa nhập đủ mã kết nối và mã công ty.' });
+    }
+    await testConnection(config);
+    res.json({
+      success: true,
+      message: fromForm
+        ? 'Kết nối thành công với thông tin đang nhập (chưa lưu). Bấm Lưu để áp dụng.'
+        : 'Kết nối thành công với cấu hình đã lưu.',
+      tested: fromForm ? 'form' : 'saved'
     });
   } catch (error) {
-    res.json({ 
-      success: false, 
-      error: error.message 
-    });
+    if (error.status === 503 || error.name === 'DbCorruptedError') return sendError(res, error);
+    console.warn('[Server] Connection test failed:', error.message);
+    return res.json({ success: false, error: describeConnectionError(error) });
   }
 });
 

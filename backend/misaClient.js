@@ -23,8 +23,8 @@ function getBaseUrl(env) {
   return env === 'prod' ? 'https://actapp.misa.vn' : 'https://testactapp.misa.vn';
 }
 
-// Perform MISA Connect, saving to DB and returning token details
-export async function performConnect(config) {
+/** Call MISA connect and return the token data, without storing anything. */
+async function requestToken(config) {
   if (!config.access_code || !config.org_company_code) {
     throw new Error('MISA connection credentials are not configured.');
   }
@@ -45,8 +45,13 @@ export async function performConnect(config) {
     throw new Error(`MISA Authentication failed: ${errorMsg}`);
   }
 
-  const tokenData = JSON.parse(response.data.Data);
-  
+  return JSON.parse(response.data.Data);
+}
+
+// Perform MISA Connect, saving to DB and returning token details
+export async function performConnect(config) {
+  const tokenData = await requestToken(config);
+
   await updateDb(async (db) => {
     db.auth.access_token = tokenData.access_token;
     db.auth.expired_time = tokenData.expired_time;
@@ -153,6 +158,24 @@ export async function misaPost(url, payload, timeout) {
   }
 }
 
+
+/**
+ * Check credentials without saving them: connect, then read one account object
+ * with that token. Nothing is written to the DB or the token cache, so a wrong
+ * value typed in the settings form never replaces a working configuration.
+ */
+export async function testConnection(config) {
+  const tokenData = await requestToken(config);
+  const response = await axios.post(
+    `${getBaseUrl(config.env)}/apir/sync/actopen/get_dictionary`,
+    { data_type: 1, branch_id: null, skip: 0, take: 1, app_id: config.app_id || '', last_sync_time: null },
+    { headers: { 'X-MISA-AccessToken': tokenData.access_token }, timeout: 15000 }
+  );
+  if (!response.data || !response.data.Success) {
+    throw new Error(`Đăng nhập được nhưng không đọc được danh mục: ${response.data?.ErrorMessage || 'Unknown error'}`);
+  }
+  return { ok: true };
+}
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 100; // guard against endless paging (max 10,000 records per list)

@@ -16,9 +16,16 @@ const calls = { connect: 0, save: 0 };
 let saveBehavior = async () => ({ data: { Success: true, Data: JSON.stringify({ voucher: [{ refid: 'misa-ref-1' }] }) } });
 let lastSavePayload = null;
 
+let lastConnectPayload = null;
 axios.post = async (url, payload, options = {}) => {
   if (url.includes('/connect')) {
     calls.connect++;
+    lastConnectPayload = payload;
+    if (payload.access_code === 'bad-code') {
+      const err = new Error('Request failed with status code 451');
+      err.response = { status: 451, data: {} };
+      throw err;
+    }
     const expired = new Date(Date.now() + 60 * 60 * 1000);
     return {
       data: {
@@ -162,6 +169,23 @@ try {
   const sigOfReserialized = crypto.createHmac('sha256', 'test-callback-secret').update(reserialized).digest('hex');
   res = await fetch(`${BASE}/callback`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-misa-signature': sigOfReserialized }, body: raw });
   check('6.2 signature over a re-serialized body rejected', res.status === 401);
+
+  // 7. Connection test uses the values typed in the form and never saves them
+  console.log('\n[7] Connection test without saving');
+  const configBefore = (await api('GET', '/config')).body.data;
+  let t = await api('POST', '/config/test', { app_id: 'other-app', access_code: 'bad-code', org_company_code: 'other-org', env: 'prod' });
+  check('7.1 wrong typed credentials -> failure with HTTP status explained', t.body.success === false && t.body.error.includes('451'), t.body);
+  check('7.2 the typed values were sent to MISA', lastConnectPayload.app_id === 'other-app' && lastConnectPayload.org_company_code === 'other-org', lastConnectPayload);
+  const configAfter = (await api('GET', '/config')).body.data;
+  check('7.3 saved config unchanged after a failed test', JSON.stringify(configAfter) === JSON.stringify(configBefore), { configBefore, configAfter });
+  t = await api('POST', '/config/test', { app_id: 'app2', access_code: '************************', org_company_code: 'org2', env: 'test' });
+  check('7.4 masked access code -> saved code used, typed app/org tested', t.body.success === true && t.body.tested === 'form' &&
+    lastConnectPayload.access_code === 'code' && lastConnectPayload.app_id === 'app2', { body: t.body, lastConnectPayload });
+  check('7.5 successful test does not save either', (await api('GET', '/config')).body.data.app_id === configBefore.app_id);
+  t = await api('POST', '/config/test', { app_id: 'x', org_company_code: 'org', env: 'staging' });
+  check('7.6 invalid env -> 400', t.status === 400, t.body);
+  t = await api('POST', '/config/test');
+  check('7.7 no body -> saved config tested', t.body.success === true && t.body.tested === 'saved' && lastConnectPayload.app_id === 'app', t.body);
 } catch (err) {
   failures++;
   console.error('❌ TEST RUN CRASHED:', err);
