@@ -238,7 +238,7 @@ function CreateOrder({ setCurrentPage }) {
         if (syncImmediately && resData.data.sync_status === 'failed') {
           alert(`Đã lưu đơn hàng cục bộ nhưng đồng bộ MISA thất bại:\n${resData.data.sync_error}`);
         } else if (syncImmediately) {
-          alert('Đơn hàng đã được gửi yêu cầu lưu và đồng bộ thành công sang MISA!');
+          alert('Đơn hàng đã được lưu và gửi sang MISA. Trạng thái sẽ chuyển sang "Đã sync" khi MISA xác nhận (callback).');
         } else {
           alert('Đơn hàng đã được lưu cục bộ thành công.');
         }

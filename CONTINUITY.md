@@ -166,11 +166,21 @@ Dùng để lấy số lượng tồn kho thực tế của các vật tư hàng
 }
 ```
 
+### 3.4b. Luồng đồng bộ đơn hàng trong CRM (POST /api/orders/:id/sync)
+- **Trạng thái `sync_status`:** `pending` → `submitting` (đang gửi) → `submitted` (MISA đã tiếp nhận lệnh `save`, chờ callback) → `synced` / `failed` (do callback `save_result` quyết định). Lỗi khi gọi `save` → `failed` ngay.
+- **Chống tạo chứng từ trùng:**
+  - Đơn `synced` không bao giờ được gửi lại (409 `ALREADY_SYNCED`).
+  - Đơn `submitted` (hoặc `submitting` còn sót sau khi server dừng đột ngột) chỉ gửi lại khi body có `{ "force": true }`; nếu không → 409 `ALREADY_SUBMITTED`. UI hỏi xác nhận trước khi gửi lại.
+  - Hai yêu cầu đồng thời cho cùng một đơn: chỉ một yêu cầu được gửi sang MISA, yêu cầu còn lại nhận 409 `SYNC_IN_PROGRESS`.
+- **Lỗi từ MISA** khi gọi `save` → HTTP 502, đơn chuyển `failed` và có thể gửi lại bình thường.
+- **Chiết khấu:** `backend/orderMath.js` là nguồn tính duy nhất. Có `discount_amount` > 0 thì dùng nó, nếu không thì tính từ `discount_rate`. Giá trị thực tế được lưu vào từng dòng, nên tổng tiền ở CRM và trên chứng từ gửi MISA luôn khớp.
+- **Token bị MISA từ chối** (HTTP 401, hoặc lỗi có chữ "token" trong `ErrorCode`/`ErrorMessage`): token bị hủy, hệ thống lấy token mới và gọi lại **một lần** (`misaPost` trong `misaClient.js`).
+
 ### 3.5. Webhook Callback (POST /api/callback)
 Được máy chủ MISA Cloud gọi về (hoặc qua công cụ giả lập/tunnel) để thông báo kết quả ghi chứng từ bất đồng bộ hoặc trạng thái giao hàng thực tế.
 - **Endpoint:** `POST /api/callback`
 - **Headers:** 
-  - `x-misa-signature`: Chữ ký HMAC-SHA256 (64 ký tự hex) tính từ JSON payload của body bằng khóa `MISA_CALLBACK_SECRET`. **Luôn bắt buộc**, không phụ thuộc `env` trong DB (giá trị đó có thể đổi qua API nên không được dùng để nới lỏng xác thực). Thiếu `MISA_CALLBACK_SECRET` trên server → endpoint trả 503 và từ chối mọi callback. Endpoint này không yêu cầu `X-API-Key`.
+  - `x-misa-signature`: Chữ ký HMAC-SHA256 (64 ký tự hex) tính trên **đúng chuỗi byte body nhận được** (không phải JSON đã parse rồi serialize lại) bằng khóa `MISA_CALLBACK_SECRET`. **Luôn bắt buộc**, không phụ thuộc `env` trong DB (giá trị đó có thể đổi qua API nên không được dùng để nới lỏng xác thực). Thiếu `MISA_CALLBACK_SECRET` trên server → endpoint trả 503 và từ chối mọi callback. Endpoint này không yêu cầu `X-API-Key`.
 - **Đầu vào mẫu (Save Result):**
 ```json
 {
@@ -261,7 +271,7 @@ Cơ sở dữ liệu cục bộ lưu trữ thông tin dưới cấu trúc sau:
       "receiver": "Nguyễn Thị C",
       
       // Các trường trạng thái đồng bộ & đồng bộ ngược
-      "sync_status": "synced", // "pending", "synced", "failed"
+      "sync_status": "synced", // "pending", "submitting", "submitted", "synced", "failed"
       "sync_error": "",
       "synced_at": "2026-06-05T07:46:31.299Z",
       "misa_refid": "misa-ref-uuid",

@@ -39,7 +39,8 @@ function Dashboard({ setCurrentPage }) {
   // Compute stats
   const totalOrders = orders.length;
   const syncedOrders = orders.filter(o => o.sync_status === 'synced').length;
-  const pendingOrders = orders.filter(o => o.sync_status === 'pending').length;
+  // "Chờ đồng bộ" also counts orders sent to MISA that are still waiting for its callback
+  const pendingOrders = orders.filter(o => ['pending', 'submitting', 'submitted'].includes(o.sync_status)).length;
   const failedOrders = orders.filter(o => o.sync_status === 'failed').length;
   
   const totalRevenue = orders.reduce((sum, o) => sum + o.total_amount, 0);
@@ -187,7 +188,8 @@ function Dashboard({ setCurrentPage }) {
                       style={{ fontSize: '10px', padding: '2px 8px', marginTop: '4px' }}
                     >
                       {order.sync_status === 'synced' ? 'MISA Sync' : 
-                       order.sync_status === 'failed' ? 'Lỗi' : 'Chờ sync'}
+                       order.sync_status === 'failed' ? 'Lỗi' :
+                       (order.sync_status === 'submitted' || order.sync_status === 'submitting') ? 'Chờ xác nhận' : 'Chờ sync'}
                     </span>
                   </div>
                 </div>

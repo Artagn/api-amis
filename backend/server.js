@@ -11,6 +11,7 @@ import {
   getWarehouses 
 } from './misaClient.js';
 import { validateOrderInput, validateConfigInput, validateCallbackPayload } from './validation.js';
+import { computeLineAmounts, computeOrderTotals } from './orderMath.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -39,7 +40,7 @@ function sendError(res, error) {
     return res.status(503).json({ success: false, error: error.message });
   }
   const status = error.status || 500;
-  return res.status(status).json({ success: false, error: error.message });
+  return res.status(status).json({ success: false, error: error.message, code: error.code });
 }
 
 function safeEqualStrings(a, b) {
@@ -58,7 +59,12 @@ app.use(cors({
   },
   allowedHeaders: ['Content-Type', 'X-API-Key']
 }));
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({
+  limit: '1mb',
+  // Keep the exact bytes received: webhook signatures must be checked against them,
+  // not against a re-serialized object (key order / whitespace may differ).
+  verify: (req, res, buf) => { req.rawBody = buf; }
+}));
 
 app.use('/api', (req, res, next) => {
   if (req.method === 'OPTIONS') return next();
@@ -241,6 +247,79 @@ app.get('/api/warehouses', async (req, res) => {
 });
 
 // 4. CRM Orders
+// Orders currently being sent to MISA by this process (prevents double clicks /
+// concurrent requests from creating duplicate vouchers).
+const syncInFlight = new Set();
+
+/**
+ * Send an order to MISA with duplicate protection.
+ * State machine: pending|failed -> submitting -> submitted (MISA accepted, waiting
+ * for the save_result callback) -> synced|failed (set by the callback).
+ * A 'submitted' order, or a 'submitting' one left over from a crash, is only re-sent
+ * with force=true because MISA may already have created the voucher.
+ */
+async function submitOrderToMisa(orderId, { force = false } = {}) {
+  let snapshot = null;
+  await updateDb(async (db) => {
+    const order = db.orders.find(o => o.id === orderId);
+    if (!order) {
+      throw new HttpError(404, 'Order not found.');
+    }
+    if (syncInFlight.has(orderId)) {
+      throw Object.assign(new HttpError(409, 'Đơn hàng đang được gửi sang MISA, vui lòng đợi.'), { code: 'SYNC_IN_PROGRESS' });
+    }
+    if (order.sync_status === 'synced') {
+      throw Object.assign(new HttpError(409, 'Đơn hàng đã được MISA xác nhận, không gửi lại để tránh tạo chứng từ trùng.'), { code: 'ALREADY_SYNCED' });
+    }
+    if ((order.sync_status === 'submitted' || order.sync_status === 'submitting') && !force) {
+      throw Object.assign(
+        new HttpError(409, 'Đơn hàng đã được gửi và đang chờ MISA xác nhận. Gửi lại có thể tạo chứng từ trùng trên MISA.'),
+        { code: 'ALREADY_SUBMITTED' }
+      );
+    }
+    syncInFlight.add(orderId);
+    order.sync_status = 'submitting';
+    order.sync_error = '';
+    order.submit_attempts = (order.submit_attempts || 0) + 1;
+    snapshot = JSON.parse(JSON.stringify(order));
+  });
+
+  try {
+    const result = await syncOrderToMisa(snapshot);
+    let finalOrder = null;
+    await updateDb(async (db) => {
+      const order = db.orders.find(o => o.id === orderId);
+      if (!order) return;
+      // A save_result callback may already have arrived; never overwrite it.
+      if (order.sync_status === 'submitting') {
+        order.sync_status = 'submitted';
+        order.submitted_at = new Date().toISOString();
+      }
+      if (result.misa_refid && !order.misa_refid) {
+        order.misa_refid = result.misa_refid;
+      }
+      finalOrder = order;
+    });
+    return finalOrder;
+  } catch (syncError) {
+    let finalOrder = null;
+    await updateDb(async (db) => {
+      const order = db.orders.find(o => o.id === orderId);
+      if (!order) return;
+      if (order.sync_status === 'submitting') {
+        order.sync_status = 'failed';
+        order.sync_error = syncError.message;
+      }
+      finalOrder = order;
+    });
+    const err = new HttpError(502, syncError.message);
+    err.order = finalOrder;
+    throw err;
+  } finally {
+    syncInFlight.delete(orderId);
+  }
+}
+
 app.get('/api/orders', async (req, res) => {
   try {
     const db = await getDb();
@@ -295,7 +374,7 @@ app.post('/api/orders', async (req, res) => {
       customer_name,
       customer_code,
       order_date: order_date || new Date().toISOString().split('T')[0],
-      total_amount: items.reduce((sum, item) => sum + (item.quantity * item.price) - (item.discount_amount || 0), 0),
+      total_amount: computeOrderTotals(items).totalAmount,
       
       // New fields
       delivery_date: delivery_date || null,
@@ -317,8 +396,9 @@ app.post('/api/orders', async (req, res) => {
         unit_name: item.unit_name,
         quantity: Number(item.quantity),
         price: Number(item.price),
-        discount_rate: item.discount_rate || 0,
-        discount_amount: item.discount_amount || 0,
+        // Store the effective discount so CRM and MISA totals always match
+        discount_rate: computeLineAmounts(item).discountRate,
+        discount_amount: computeLineAmounts(item).discountAmount,
         
         // New line fields
         stock_id: item.stock_id || null,
@@ -351,76 +431,37 @@ app.post('/api/orders', async (req, res) => {
     console.log(`[Server] Created order ${order_code} locally.`);
 
     // Optional immediate sync
+    let responseOrder = newOrder;
     if (syncImmediately) {
       try {
-        const result = await syncOrderToMisa(newOrder);
-        await updateDb(async (db) => {
-          const savedOrder = db.orders.find(o => o.id === orderId);
-          if (savedOrder) {
-            savedOrder.sync_status = 'synced';
-            savedOrder.synced_at = new Date().toISOString();
-            savedOrder.misa_refid = result.misa_refid;
-          }
-        });
-        newOrder.sync_status = 'synced';
-        newOrder.misa_refid = result.misa_refid;
+        responseOrder = await submitOrderToMisa(orderId);
       } catch (syncError) {
         console.error(`[Server] Immediate sync failed for ${order_code}:`, syncError.message);
-        await updateDb(async (db) => {
-          const savedOrder = db.orders.find(o => o.id === orderId);
-          if (savedOrder) {
-            savedOrder.sync_status = 'failed';
-            savedOrder.sync_error = syncError.message;
-          }
-        });
-        newOrder.sync_status = 'failed';
-        newOrder.sync_error = syncError.message;
+        responseOrder = syncError.order || { ...newOrder, sync_status: 'failed', sync_error: syncError.message };
       }
     }
 
-    res.json({ success: true, data: newOrder });
+    res.json({ success: true, data: responseOrder });
   } catch (error) {
     sendError(res, error);
   }
 });
 
-// Trigger manual sync
+// Trigger manual sync (body: { force: true } to re-send an order already submitted)
 app.post('/api/orders/:id/sync', async (req, res) => {
   const { id } = req.params;
+  const force = req.body?.force === true;
   try {
-    const db = await getDb();
-    const order = db.orders.find(o => o.id === id);
-    
-    if (!order) {
-      return res.status(404).json({ success: false, error: 'Order not found.' });
-    }
-
-    console.log(`[Server] Manual sync requested for order ${order.order_code}`);
-
-    try {
-      const result = await syncOrderToMisa(order);
-      await updateDb(async (dbState) => {
-        const savedOrder = dbState.orders.find(o => o.id === id);
-        if (savedOrder) {
-          savedOrder.sync_status = 'synced';
-          savedOrder.sync_error = '';
-          savedOrder.synced_at = new Date().toISOString();
-          savedOrder.misa_refid = result.misa_refid;
-        }
-      });
-      res.json({ success: true, message: `Synced successfully! MISA RefID: ${result.misa_refid}` });
-    } catch (syncError) {
-      console.error(`[Server] Manual sync failed:`, syncError.message);
-      await updateDb(async (dbState) => {
-        const savedOrder = dbState.orders.find(o => o.id === id);
-        if (savedOrder) {
-          savedOrder.sync_status = 'failed';
-          savedOrder.sync_error = syncError.message;
-        }
-      });
-      res.json({ success: false, error: syncError.message });
-    }
+    console.log(`[Server] Manual sync requested for order ${id}${force ? ' (force)' : ''}`);
+    const order = await submitOrderToMisa(id, { force });
+    const message = order.sync_status === 'synced'
+      ? 'MISA đã xác nhận đơn hàng.'
+      : 'Đã gửi đơn hàng sang MISA, đang chờ MISA xác nhận (callback).';
+    res.json({ success: true, message, data: order });
   } catch (error) {
+    if (error.status !== 409 && error.status !== 404) {
+      console.error('[Server] Manual sync failed:', error.message);
+    }
     sendError(res, error);
   }
 });
@@ -550,7 +591,7 @@ app.post('/api/callback', async (req, res) => {
       return res.status(401).json({ success: false, error: 'Unauthorized: Signature missing' });
     }
 
-    const calculatedBuf = crypto.createHmac('sha256', secret).update(JSON.stringify(req.body)).digest();
+    const calculatedBuf = crypto.createHmac('sha256', secret).update(req.rawBody || Buffer.alloc(0)).digest();
     const signatureBuf = /^[0-9a-fA-F]{64}$/.test(signature) ? Buffer.from(signature, 'hex') : null;
     if (!signatureBuf || !crypto.timingSafeEqual(calculatedBuf, signatureBuf)) {
       console.warn(`[Callback Audit] Rejected: invalid signature. IP: ${req.ip}`);
@@ -596,7 +637,7 @@ app.post('/api/orders/:id/simulate-callback', async (req, res) => {
 });
 
 // Start Server
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`========================================`);
   console.log(`MISA AMIS Mini CRM Backend running`);
   console.log(`URL: http://localhost:${PORT}`);
@@ -624,4 +665,10 @@ app.listen(PORT, () => {
 
   // Run initial cache refresh on server startup
   refreshMisaCache().catch(() => {});
+});
+
+// Resolves with the http.Server once listening (used by self-contained tests).
+export const startedServer = new Promise((resolve, reject) => {
+  server.once('listening', () => resolve(server));
+  server.once('error', reject);
 });

@@ -73,14 +73,26 @@ function Orders() {
     }
   };
 
-  const handleSync = async (orderId) => {
+  const handleSync = async (orderId, force = false) => {
     setSyncingId(orderId);
     try {
       const response = await apiFetch(`/orders/${orderId}/sync`, {
-        method: 'POST'
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force })
       });
       const resData = await response.json();
       
+      if (!resData.success && resData.code === 'ALREADY_SUBMITTED' && !force) {
+        setSyncingId(null);
+        if (window.confirm(`${resData.error}
+
+Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. Vẫn gửi lại?`)) {
+          return handleSync(orderId, true);
+        }
+        return;
+      }
+
       if (resData.success) {
         alert(resData.message || 'Đồng bộ thành công sang MISA!');
         fetchOrders();
@@ -159,7 +171,8 @@ function Orders() {
       
     const matchesStatus = 
       filterStatus === 'all' || 
-      order.sync_status === filterStatus;
+      order.sync_status === filterStatus ||
+      (filterStatus === 'submitted' && order.sync_status === 'submitting');
 
     return matchesSearch && matchesStatus;
   });
@@ -220,6 +233,7 @@ function Orders() {
             <option value="all">Tất cả</option>
             <option value="synced">Đã đồng bộ</option>
             <option value="pending">Chờ đồng bộ</option>
+            <option value="submitted">Chờ MISA xác nhận</option>
             <option value="failed">Lỗi đồng bộ</option>
           </select>
         </div>
@@ -279,6 +293,10 @@ function Orders() {
                               <>
                                 <AlertTriangle size={12} /> Lỗi sync
                               </>
+                            ) : (order.sync_status === 'submitted' || order.sync_status === 'submitting') ? (
+                              <>
+                                <RefreshCw size={12} /> Chờ MISA xác nhận
+                              </>
                             ) : (
                               <>
                                 <RefreshCw size={12} className="animate-spin" style={{ animation: 'spin 4s linear infinite' }} /> Chờ sync
@@ -328,7 +346,7 @@ function Orders() {
                               ) : (
                                 <Send size={12} />
                               )}
-                              Đồng bộ
+                              {(order.sync_status === 'submitted' || order.sync_status === 'submitting') ? 'Gửi lại' : 'Đồng bộ'}
                             </button>
                           )}
                         </td>

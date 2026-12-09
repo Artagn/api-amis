@@ -1,4 +1,6 @@
 import axios from 'axios';
+import crypto from 'crypto';
+import { computeLineAmounts, computeOrderTotals } from './orderMath.js';
 import { 
   getDb, 
   updateDb, 
@@ -99,10 +101,62 @@ export function getAccessToken() {
   return activeRefreshPromise;
 }
 
+// MISA may reject a token before its expired_time (revoked, re-issued elsewhere...).
+function isAuthErrorResponse(data) {
+  if (!data || data.Success) return false;
+  const text = `${data.ErrorCode || ''} ${data.ErrorMessage || ''}`;
+  return /token|unauthori[sz]ed|access.?denied/i.test(text);
+}
+
+// Drop a token MISA refused, unless another request already replaced it.
+async function discardRejectedToken(rejectedToken) {
+  if (!cachedToken || cachedToken === rejectedToken) {
+    invalidateTokenCache();
+  }
+  await updateDb(async (db) => {
+    if (db.auth.access_token === rejectedToken) {
+      db.auth.access_token = '';
+      db.auth.expired_time = '';
+      db.auth.expired_time_ticks = 0;
+    }
+  });
+}
+
+/**
+ * POST to a MISA business API with the current access token. If MISA rejects the
+ * token (HTTP 401 or an auth error in the body), the token is discarded and the
+ * call is retried once with a freshly connected token.
+ */
+export async function misaPost(url, payload, timeout) {
+  for (let attempt = 1; ; attempt++) {
+    const token = await getAccessToken();
+    let response;
+    try {
+      response = await axios.post(url, payload, {
+        headers: { 'X-MISA-AccessToken': token },
+        timeout
+      });
+    } catch (error) {
+      if (attempt === 1 && error.response?.status === 401) {
+        console.warn('[MISA Client] Access token rejected (HTTP 401). Refreshing token and retrying once...');
+        await discardRejectedToken(token);
+        continue;
+      }
+      throw error;
+    }
+    if (attempt === 1 && isAuthErrorResponse(response.data)) {
+      console.warn('[MISA Client] Access token rejected by MISA. Refreshing token and retrying once...');
+      await discardRejectedToken(token);
+      continue;
+    }
+    return response;
+  }
+}
+
+
 // Fetch all customers (automatic pagination loop with infinite guard)
 export async function getCustomers() {
   const db = await getDb();
-  const token = await getAccessToken();
   const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/get_dictionary`;
   
   let customers = [];
@@ -130,10 +184,7 @@ export async function getCustomers() {
       last_sync_time: null
     };
 
-    const response = await axios.post(url, payload, {
-      headers: { 'X-MISA-AccessToken': token },
-      timeout: 15000
-    });
+    const response = await misaPost(url, payload, 15000);
 
     if (!response.data || !response.data.Success) {
       throw new Error(`Failed to fetch customers: ${response.data?.ErrorMessage || 'Unknown error'}`);
@@ -161,7 +212,6 @@ export async function getCustomers() {
 // Fetch all employees (data_type: 1 filtered by is_employee === true)
 export async function getEmployees() {
   const db = await getDb();
-  const token = await getAccessToken();
   const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/get_dictionary`;
   
   let employees = [];
@@ -189,10 +239,7 @@ export async function getEmployees() {
       last_sync_time: null
     };
 
-    const response = await axios.post(url, payload, {
-      headers: { 'X-MISA-AccessToken': token },
-      timeout: 15000
-    });
+    const response = await misaPost(url, payload, 15000);
 
     if (!response.data || !response.data.Success) {
       throw new Error(`Failed to fetch employees: ${response.data?.ErrorMessage || 'Unknown error'}`);
@@ -220,7 +267,6 @@ export async function getEmployees() {
 // Fetch all payment terms (data_type: 11)
 export async function getPaymentTerms() {
   const db = await getDb();
-  const token = await getAccessToken();
   const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/get_dictionary`;
   
   let paymentTerms = [];
@@ -247,10 +293,7 @@ export async function getPaymentTerms() {
       last_sync_time: null
     };
 
-    const response = await axios.post(url, payload, {
-      headers: { 'X-MISA-AccessToken': token },
-      timeout: 15000
-    });
+    const response = await misaPost(url, payload, 15000);
 
     if (!response.data || !response.data.Success) {
       throw new Error(`Failed to fetch payment terms: ${response.data?.ErrorMessage || 'Unknown error'}`);
@@ -273,7 +316,6 @@ export async function getPaymentTerms() {
 // Fetch all warehouses (data_type: 3)
 export async function getWarehouses() {
   const db = await getDb();
-  const token = await getAccessToken();
   const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/get_dictionary`;
   
   let warehouses = [];
@@ -300,10 +342,7 @@ export async function getWarehouses() {
       last_sync_time: null
     };
 
-    const response = await axios.post(url, payload, {
-      headers: { 'X-MISA-AccessToken': token },
-      timeout: 15000
-    });
+    const response = await misaPost(url, payload, 15000);
 
     if (!response.data || !response.data.Success) {
       throw new Error(`Failed to fetch warehouses: ${response.data?.ErrorMessage || 'Unknown error'}`);
@@ -327,7 +366,6 @@ export async function getWarehouses() {
 // Fetch all inventory items combined with stock levels (with page loop guards)
 export async function getInventory() {
   const db = await getDb();
-  const token = await getAccessToken();
   const baseUrl = getBaseUrl(db.config.env);
   
   // 1. Fetch inventory items
@@ -357,10 +395,7 @@ export async function getInventory() {
       last_sync_time: null
     };
 
-    const response = await axios.post(itemUrl, payload, {
-      headers: { 'X-MISA-AccessToken': token },
-      timeout: 15000
-    });
+    const response = await misaPost(itemUrl, payload, 15000);
 
     if (!response.data || !response.data.Success) {
       throw new Error(`Failed to fetch inventory items: ${response.data?.ErrorMessage || 'Unknown error'}`);
@@ -401,10 +436,7 @@ export async function getInventory() {
       last_sync_time: null
     };
 
-    const response = await axios.post(balanceUrl, payload, {
-      headers: { 'X-MISA-AccessToken': token },
-      timeout: 15000
-    });
+    const response = await misaPost(balanceUrl, payload, 15000);
 
     if (!response.data || !response.data.Success) {
       throw new Error(`Failed to fetch stock balances: ${response.data?.ErrorMessage || 'Unknown error'}`);
@@ -448,17 +480,14 @@ export async function getInventory() {
 // Sync an order to MISA
 export async function syncOrderToMisa(order) {
   const db = await getDb();
-  const token = await getAccessToken();
   const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/save`;
 
   console.log(`[MISA Client] Syncing order ${order.order_code}...`);
 
   // Map detail lines
   const detail = order.items.map((item, index) => {
-    const lineTotal = item.quantity * item.price;
-    const discountRate = item.discount_rate || 0;
-    const discountAmount = item.discount_amount || (lineTotal * (discountRate / 100));
-    const finalAmount = lineTotal - discountAmount;
+    // Same formula as the CRM total (orderMath.js) so both sides agree
+    const { discountRate, discountAmount, amount: finalAmount } = computeLineAmounts(item);
 
     return {
       ref_detail_id: crypto.randomUUID(),
@@ -494,9 +523,7 @@ export async function syncOrderToMisa(order) {
     };
   });
 
-  const totalSaleAmount = detail.reduce((sum, line) => sum + (line.quantity * line.unit_price), 0);
-  const totalDiscountAmount = detail.reduce((sum, line) => sum + line.discount_amount, 0);
-  const totalAmount = totalSaleAmount - totalDiscountAmount;
+  const { totalSaleAmount, totalDiscountAmount, totalAmount } = computeOrderTotals(order.items);
 
   const voucher = {
     voucher_type: 20, // 20: Đơn đặt hàng (sa_order)
@@ -543,10 +570,7 @@ export async function syncOrderToMisa(order) {
     voucher: [voucher]
   };
 
-  const response = await axios.post(url, payload, {
-    headers: { 'X-MISA-AccessToken': token },
-    timeout: 20000
-  });
+  const response = await misaPost(url, payload, 20000);
 
   if (!response.data || !response.data.Success) {
     throw new Error(`Sync failed: ${response.data?.ErrorMessage || 'Unknown error'}`);
