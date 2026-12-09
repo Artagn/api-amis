@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `run.bat` chạy một lần là dùng được (`scripts/setup.mjs`): kiểm tra Node, tự cài thư viện khi cần, tạo `backend/.env` và API key, khởi động backend + frontend rồi mở trình duyệt. `.gitattributes` giữ CRLF cho file `.bat`.
 - **Thanh toán & đối chiếu** (trang "Thanh Toán"):
   - Tài khoản nhận tiền (ngân hàng theo mã BIN NAPAS, số tài khoản, chủ tài khoản, tài khoản mặc định).
   - VietQR cho từng đơn (`GET /api/orders/:id/payment-qr`): quét bằng app ngân hàng sẽ điền sẵn tài khoản, số tiền còn phải thu và nội dung là mã đơn. Mã được sinh ngay trong CRM, không gọi dịch vụ ngoài. Có nút QR ở trang Đơn hàng.
