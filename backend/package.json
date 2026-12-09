@@ -5,14 +5,16 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test_db.js && node test_stampede.js && node test_sync.js && node test_order_ops.js && node test_callback.js"
+    "test": "node test_db.js && node test_stampede.js && node test_sync.js && node test_order_ops.js && node test_payments.js && node test_callback.js"
   },
   "dependencies": {
-    "express": "^4.19.2",
+    "axios": "^1.7.2",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
-    "axios": "^1.7.2",
-    "uuid": "^9.0.1"
+    "express": "^4.19.2",
+    "qrcode": "^1.5.4",
+    "uuid": "^9.0.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "engines": {
     "node": ">=20.19"

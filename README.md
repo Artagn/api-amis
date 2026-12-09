@@ -41,7 +41,7 @@ Frontend đọc `VITE_API_URL` (mặc định `http://localhost:5000/api`).
 ## Kiểm thử
 
 ```bash
-cd backend && npm test               # DB, token, đồng bộ, sửa/huỷ đơn, webhook (MISA được giả lập)
+cd backend && npm test               # DB, token, đồng bộ, sửa/huỷ đơn, thanh toán, webhook (MISA được giả lập)
 cd frontend && npm run lint && npm run build
 ```
 

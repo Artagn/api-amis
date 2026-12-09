@@ -17,6 +17,8 @@ import {
   validateCancelInput
 } from './validation.js';
 import { computeLineAmounts, computeOrderTotals } from './orderMath.js';
+import { registerPaymentRoutes } from './payments.js';
+import { computePaidByOrder, paymentSummary } from './reconcile.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -436,8 +438,10 @@ app.get('/api/orders', async (req, res) => {
     const db = await getDb();
     // Return orders sorted by date descending with backward compatibility mapping
     const now = Date.now();
+    const paidByOrder = computePaidByOrder(db.bank_transactions);
     const sortedOrders = db.orders.map(order => ({
       ...withComputedFields(order, now),
+      ...paymentSummary(order, paidByOrder),
       order_status: order.order_status !== undefined ? order.order_status : 0,
       delivery_status: order.delivery_status !== undefined ? order.delivery_status : 0,
       items: (order.items || []).map(item => ({
@@ -805,6 +809,20 @@ app.post('/api/orders/:id/simulate-callback', async (req, res) => {
 });
 
 // Start Server
+// 6. Payments: bank accounts, VietQR, statement import, reconciliation
+registerPaymentRoutes(app, { getDb, updateDb, HttpError, sendError, conflict, addHistory });
+
+// JSON errors for body-parser failures (malformed JSON, upload too large...)
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  const status = err.status || err.statusCode || 500;
+  const message = err.type === 'entity.too.large'
+    ? 'Dữ liệu gửi lên quá lớn (file sổ phụ tối đa 10 MB).'
+    : err.type === 'entity.parse.failed' ? 'Body JSON không hợp lệ.' : (status < 500 ? err.message : 'Lỗi máy chủ.');
+  if (status >= 500) console.error('[Server] Unhandled error:', err);
+  res.status(status).json({ success: false, error: message });
+});
+
 const server = app.listen(PORT, () => {
   console.log(`========================================`);
   console.log(`MISA AMIS Mini CRM Backend running`);

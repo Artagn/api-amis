@@ -1,7 +1,9 @@
 import { Fragment, useState, useEffect } from 'react';
-import { RefreshCw, Search, Send, AlertTriangle, CheckCircle, Eye, EyeOff, Pencil, XCircle, Clock, BadgeCheck } from 'lucide-react';
+import { RefreshCw, Search, Send, AlertTriangle, CheckCircle, Eye, EyeOff, Pencil, XCircle, Clock, BadgeCheck, QrCode } from 'lucide-react';
 
 import { apiFetch } from '../api';
+import { PAYMENT_STATUS } from '../format';
+import PaymentQrModal from '../components/PaymentQrModal';
 
 const ORDER_STATUS_LABELS = {
   0: 'Chưa thực hiện',
@@ -21,7 +23,9 @@ const HISTORY_LABELS = {
   callback_confirmed: 'MISA xác nhận (callback)',
   callback_failed: 'MISA báo lỗi (callback)',
   callback_delivery: 'Cập nhật giao hàng (callback)',
-  manual_confirm: 'Xác nhận thủ công đã có trên MISA'
+  manual_confirm: 'Xác nhận thủ công đã có trên MISA',
+  payment_matched: 'Ghép thanh toán',
+  payment_unmatched: 'Huỷ ghép thanh toán'
 };
 
 const isWaitingForMisa = (order) => order.sync_status === 'submitted' || order.sync_status === 'submitting';
@@ -40,6 +44,7 @@ function Orders({ initialFilter = 'all', onEditOrder }) {
   const [filterStatus, setFilterStatus] = useState(initialFilter);
   const [staleAfterHours, setStaleAfterHours] = useState(24);
   const [actionId, setActionId] = useState(null);
+  const [qrOrder, setQrOrder] = useState(null);
   const [error, setError] = useState('');
   const [expandedOrderId, setExpandedOrderId] = useState(null);
 
@@ -349,7 +354,20 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
                           <div>{order.customer_name}</div>
                           <span style={{ fontSize: '11px', color: '#64748b' }}>{order.customer_code}</span>
                         </td>
-                        <td style={{ fontWeight: 600 }}>{formatCurrency(order.total_amount)}</td>
+                        <td style={{ fontWeight: 600 }}>
+                          {formatCurrency(order.total_amount)}
+                          {order.order_status !== 3 && PAYMENT_STATUS[order.payment_status] && (
+                            <div>
+                              <span
+                                className={`badge ${PAYMENT_STATUS[order.payment_status].badge}`}
+                                style={{ marginTop: '4px', display: 'inline-flex' }}
+                                title={order.paid_amount > 0 ? `Đã thu ${formatCurrency(order.paid_amount)}` : ''}
+                              >
+                                {PAYMENT_STATUS[order.payment_status].label}
+                              </span>
+                            </div>
+                          )}
+                        </td>
                         <td>
                           <span 
                             className={`badge ${
@@ -417,6 +435,16 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
                             {isExpanded ? <EyeOff size={16} /> : <Eye size={16} />}
                           </button>
                           
+                          {order.order_status !== 3 && order.remaining_amount > 0 && (
+                            <button
+                              className="btn btn-secondary btn-icon"
+                              onClick={() => setQrOrder(order)}
+                              title="QR thanh toán"
+                              style={{ padding: '8px' }}
+                            >
+                              <QrCode size={16} />
+                            </button>
+                          )}
                           {order.can_edit && onEditOrder && (
                             <button
                               className="btn btn-secondary btn-icon"
@@ -724,6 +752,8 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
           </form>
         </div>
       )}
+
+      {qrOrder && <PaymentQrModal order={qrOrder} onClose={() => setQrOrder(null)} />}
     </div>
   );
 }

@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Thanh toán & đối chiếu** (trang "Thanh Toán"):
+  - Tài khoản nhận tiền (ngân hàng theo mã BIN NAPAS, số tài khoản, chủ tài khoản, tài khoản mặc định).
+  - VietQR cho từng đơn (`GET /api/orders/:id/payment-qr`): quét bằng app ngân hàng sẽ điền sẵn tài khoản, số tiền còn phải thu và nội dung là mã đơn. Mã được sinh ngay trong CRM, không gọi dịch vụ ngoài. Có nút QR ở trang Đơn hàng.
+  - Nhập sổ phụ theo từng tài khoản từ Excel (.xlsx, .xls) hoặc CSV: tự nhận dòng tiêu đề và các cột, cho chỉnh lại cột trước khi nhập. Chỉ lấy giao dịch tiền vào, bỏ dòng trùng khi nhập lại, có lịch sử nhập và xoá được lần nhập sai.
+  - Đối chiếu tự động theo mã đơn trong nội dung chuyển khoản (bỏ qua dấu "-", khoảng trắng; một giao dịch trả cho nhiều đơn được chia theo số còn phải thu), ghép tay với một hoặc nhiều đơn, huỷ ghép, đánh dấu "không phải thanh toán đơn hàng" kèm lý do.
+  - Trạng thái thanh toán của đơn: chưa thanh toán, một phần, đã thanh toán, thừa.
+  - `backend/test_payments.js`: test cho VietQR, đọc sổ phụ và đối chiếu.
 - Đơn chờ MISA xác nhận quá `SUBMITTED_STALE_HOURS` giờ (mặc định 24) được đánh dấu "Quá hạn": có banner trên Dashboard và bộ lọc riêng ở trang Đơn hàng.
 - Xác nhận thủ công "Đã có trên MISA" (`POST /api/orders/:id/confirm-misa`), kèm số chứng từ và ghi chú, dùng khi webhook không về.
 - Sửa đơn (`PUT /api/orders/:id`) và huỷ đơn có lý do (`POST /api/orders/:id/cancel`), chỉ khi đơn chưa gửi sang MISA. Đơn huỷ được giữ lại, không xoá, không gửi sang MISA được nữa và không tính vào thống kê Dashboard.

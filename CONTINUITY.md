@@ -237,6 +237,16 @@ Dùng cho Simulation Panel trên UI. Cùng định dạng payload và logic xử
 - `GET /api/orders` trả thêm các trường tính toán (không lưu): `is_stale`, `waiting_hours`, `can_edit`, và `meta.stale_after_hours`.
 - **Tồn kho theo kho**: `GET /api/inventory` trả thêm `balances_by_stock: { [stock_id]: số lượng }` bên cạnh tổng `quantity_balance`.
 
+### 3.7c. Thanh toán & đối chiếu sổ phụ (`backend/payments.js`)
+- **Dữ liệu** trong `crm_db.json`: `bank_accounts`, `bank_transactions` (chỉ tiền vào; `status` ∈ unmatched / matched / ignored; `allocations: [{ order_id, amount }]`), `statement_batches` (mỗi lần nhập file).
+- **VietQR** (`backend/vietqr.js`): chuỗi EMVCo theo chuẩn NAPAS (GUID `A000000727`, dịch vụ `QRIBFTTA`, tiền tệ 704, CRC-16/CCITT-FALSE). Nội dung chuyển khoản = mã đơn đã bỏ dấu, tối đa 25 ký tự. `GET /api/orders/:id/payment-qr?bank_account_id=&amount=` trả `payload` và ảnh PNG (`qr_data_url`). Số tiền mặc định là phần còn phải thu; đơn đã thu đủ → 409 `ALREADY_PAID`.
+- **Tài khoản**: `GET/POST /api/bank-accounts`, `PUT/DELETE /api/bank-accounts/:id` (xoá bị chặn khi đã có sổ phụ). `GET /api/banks` trả danh sách BIN phổ biến; ngân hàng khác nhập BIN tay.
+- **Nhập sổ phụ** (`backend/statementImport.js`, thư viện SheetJS): gửi file dạng `application/octet-stream` (tối đa 10 MB) tới `POST /api/bank-accounts/:id/statements/preview` (xem trước, đoán dòng tiêu đề/cột) rồi `.../statements/import?mapping=<JSON>&file_name=`. `mapping` = `{ header_row, date, credit, debit, amount, description, reference }` (chỉ số cột, bắt đầu từ 0). Khoá chống trùng: theo số tham chiếu + số tiền, hoặc ngày + số tiền + nội dung. `GET /api/statement-batches`, `DELETE /api/statement-batches/:id` (bị chặn khi có dòng đã ghép).
+- **Đối chiếu** (`backend/reconcile.js`): mã đơn được so sau khi bỏ mọi ký tự không phải chữ/số. Tìm thấy đúng 1 mã → ghép toàn bộ số tiền. Nhiều mã và số tiền bằng tổng còn phải thu → chia theo từng đơn. Còn lại để "chưa đối chiếu" kèm gợi ý. Đơn đã huỷ không bao giờ được ghép.
+  - `POST /api/bank-transactions/:id/match` `{ allocations, note? }` (tổng phân bổ phải bằng số tiền giao dịch), `/unmatch`, `/ignore` `{ reason }`, `/unignore`; `POST /api/reconciliation/auto-match`; `GET /api/reconciliation/orders`.
+  - `GET /api/orders` có thêm `paid_amount`, `remaining_amount`, `payment_status` (unpaid / partial / paid / overpaid, sai lệch ≤ 1đ coi như bằng).
+- Sau này kết nối API ngân hàng chỉ cần tạo `bank_transactions` theo cùng cấu trúc rồi gọi `autoMatchTransactions`.
+
 ### 3.8. Bảo vệ dữ liệu khi `crm_db.json` hỏng
 Nếu file DB không parse được, server **không** thay bằng DB rỗng nữa: mọi thao tác đọc/ghi bị chặn (API trả 503), file hỏng được giữ nguyên và một bản sao được lưu thành `crm_db.json.corrupt-<thời gian>`. Sửa hoặc khôi phục file rồi khởi động lại server.
 
@@ -358,7 +368,7 @@ Cơ sở dữ liệu cục bộ lưu trữ thông tin dưới cấu trúc sau:
 4. Mở trình duyệt truy cập `http://localhost:5173`.
 
 ### Kiểm thử
-- Backend: `npm test` trong `/backend` chạy `test_db.js`, `test_stampede.js`, `test_sync.js`, `test_order_ops.js`, `test_callback.js`.
+- Backend: `npm test` trong `/backend` chạy `test_db.js`, `test_stampede.js`, `test_sync.js`, `test_order_ops.js`, `test_payments.js`, `test_callback.js`.
   - Mỗi file import `test_isolate.js` **đầu tiên**: tiến trình chuyển sang một thư mục tạm riêng trước khi `db.js` được nạp, nên test không bao giờ đọc, ghi hay xoá `crm_db.json` / `.env` thật. Thư mục tạm bị xoá khi test kết thúc.
   - MISA được giả lập (mock `axios.post`). Server chạy ngay trong tiến trình test trên một cổng ngẫu nhiên, nên không cần mạng hay server đang chạy sẵn.
 - Frontend: `npm run lint` và `npm run build` trong `/frontend`.
