@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Đơn chờ MISA xác nhận quá `SUBMITTED_STALE_HOURS` giờ (mặc định 24) được đánh dấu "Quá hạn": có banner trên Dashboard và bộ lọc riêng ở trang Đơn hàng.
+- Xác nhận thủ công "Đã có trên MISA" (`POST /api/orders/:id/confirm-misa`), kèm số chứng từ và ghi chú, dùng khi webhook không về.
+- Sửa đơn (`PUT /api/orders/:id`) và huỷ đơn có lý do (`POST /api/orders/:id/cancel`), chỉ khi đơn chưa gửi sang MISA. Đơn huỷ được giữ lại, không xoá, không gửi sang MISA được nữa và không tính vào thống kê Dashboard.
+- Lịch sử thao tác cho từng đơn (tạo, sửa, huỷ, gửi MISA, callback, xác nhận thủ công), hiện trong phần chi tiết đơn.
+- Tồn kho theo từng kho (`balances_by_stock`). Form đơn hàng hiện tồn của kho đã chọn, cộng gộp số lượng khi một mặt hàng nằm ở nhiều dòng, và hỏi xác nhận trước khi lưu đơn vượt tồn.
+- `backend/test_order_ops.js`: test cho sửa, huỷ, xác nhận thủ công, đơn quá hạn, lịch sử và tồn kho theo kho.
 - `README.md` ở thư mục gốc (cài đặt, cấu hình, kiểm thử) và CI GitHub Actions (test backend, lint + build frontend).
 - `npm test` cho backend. Các test chạy trong thư mục tạm riêng (`test_isolate.js`): không còn xoá `crm_db.json`/`.env` thật, `test_callback.js` không cần server chạy sẵn.
 - `backend/test_sync.js`: test tự chứa (mock MISA, chạy trong thư mục tạm) cho luồng đồng bộ, làm mới token, tổng tiền và chữ ký body gốc.

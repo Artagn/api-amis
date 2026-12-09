@@ -289,3 +289,21 @@ export function validateCallbackPayload(body, now = Date.now()) {
 
   return { errors, value };
 }
+
+/** Body of POST /api/orders/:id/cancel: { reason } (required, for the audit trail). */
+export function validateCancelInput(body) {
+  const errors = [];
+  const reason = requiredString(errors, isPlainObject(body) ? body : {}, 'reason', 500);
+  return { errors, value: { reason } };
+}
+
+/** Body of POST /api/orders/:id/confirm-misa: { misa_refid?, note? }. */
+export function validateConfirmMisaInput(body) {
+  const errors = [];
+  const src = isPlainObject(body) ? body : {};
+  const value = {
+    misa_refid: optionalString(errors, src, 'misa_refid', 100),
+    note: optionalString(errors, src, 'note', 500)
+  };
+  return { errors, value };
+}

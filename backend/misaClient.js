@@ -254,26 +254,30 @@ export async function getInventory() {
     getStockBalances()
   ]);
 
-  // 3. Merge stock balances into inventory items
-  const balanceMap = {};
+  // Merge stock balances into inventory items: total plus a per-warehouse breakdown,
+  // so the order form can warn when a line exceeds the stock of its chosen warehouse.
+  const totals = {};
+  const byStock = {};
   balances.forEach(bal => {
-    if (!balanceMap[bal.inventory_item_id]) {
-      balanceMap[bal.inventory_item_id] = 0;
+    const itemId = bal.inventory_item_id;
+    const qty = Number(bal.quantity_balance) || 0;
+    totals[itemId] = (totals[itemId] || 0) + qty;
+    if (bal.stock_id) {
+      byStock[itemId] = byStock[itemId] || {};
+      byStock[itemId][bal.stock_id] = (byStock[itemId][bal.stock_id] || 0) + qty;
     }
-    balanceMap[bal.inventory_item_id] += bal.quantity_balance || 0;
   });
 
-  const mergedInventory = items.map(item => {
-    return {
-      inventory_item_id: item.inventory_item_id,
-      inventory_item_code: item.inventory_item_code,
-      inventory_item_name: item.inventory_item_name,
-      unit_id: item.unit_id,
-      unit_name: item.unit_name || 'Cái',
-      unit_price: item.unit_price || 0,
-      quantity_balance: balanceMap[item.inventory_item_id] || 0
-    };
-  });
+  const mergedInventory = items.map(item => ({
+    inventory_item_id: item.inventory_item_id,
+    inventory_item_code: item.inventory_item_code,
+    inventory_item_name: item.inventory_item_name,
+    unit_id: item.unit_id,
+    unit_name: item.unit_name || 'Cái',
+    unit_price: item.unit_price || 0,
+    quantity_balance: totals[item.inventory_item_id] || 0,
+    balances_by_stock: byStock[item.inventory_item_id] || {}
+  }));
 
   console.log(`[MISA Client] Combined inventory items: ${mergedInventory.length}`);
   return mergedInventory;

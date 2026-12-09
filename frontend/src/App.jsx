@@ -36,6 +36,21 @@ function ApiKeyScreen({ onSubmit, hadKey }) {
 
 function App() {
   const [currentPage, setCurrentPage] = useState('dashboard');
+  const [ordersFilter, setOrdersFilter] = useState('all');
+  const [editingOrder, setEditingOrder] = useState(null);
+
+  const openOrders = (filter = 'all') => {
+    setOrdersFilter(filter);
+    setCurrentPage('orders');
+  };
+  const startEditOrder = (order) => {
+    setEditingOrder(order);
+    setCurrentPage('edit-order');
+  };
+  const finishEditOrder = () => {
+    setEditingOrder(null);
+    openOrders('all');
+  };
   const [connectionConfigured, setConnectionConfigured] = useState(false);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [needsApiKey, setNeedsApiKey] = useState(false);
@@ -89,11 +104,15 @@ function App() {
     }
     switch (currentPage) {
       case 'dashboard':
-        return <Dashboard setCurrentPage={setCurrentPage} />;
+        return <Dashboard setCurrentPage={setCurrentPage} onOpenOrders={openOrders} />;
       case 'create-order':
         return <CreateOrder setCurrentPage={setCurrentPage} />;
+      case 'edit-order':
+        return editingOrder
+          ? <CreateOrder key={editingOrder.id} setCurrentPage={setCurrentPage} editingOrder={editingOrder} onDone={finishEditOrder} />
+          : <Orders key="orders" onEditOrder={startEditOrder} />;
       case 'orders':
-        return <Orders />;
+        return <Orders key={`orders-${ordersFilter}`} initialFilter={ordersFilter} onEditOrder={startEditOrder} />;
       case 'settings':
         return <Settings onConfigSaved={checkConnectionStatus} />;
       default:
@@ -133,7 +152,7 @@ function App() {
             <li>
               <a 
                 className={`nav-item ${currentPage === 'orders' ? 'active' : ''}`}
-                onClick={() => setCurrentPage('orders')}
+                onClick={() => openOrders('all')}
               >
                 <ClipboardList size={18} />
                 Đơn Hàng CRM

@@ -228,6 +228,15 @@ Dùng cho Simulation Panel trên UI. Cùng định dạng payload và logic xử
 - CORS chỉ cho phép các origin trong `CORS_ORIGINS` (mặc định `http://localhost:5173,http://127.0.0.1:5173`).
 - Đầu vào `POST /api/orders` và `POST /api/config` được kiểm tra trong `backend/validation.js` (số lượng > 0, đơn giá ≥ 0, ngày `YYYY-MM-DD`, `env` ∈ test/prod...). `order_code` trùng → 409.
 
+### 3.7b. Vận hành đơn hàng: sửa, huỷ, xác nhận thủ công, lịch sử
+- **Sửa đơn** `PUT /api/orders/:id` (body giống `POST /api/orders`): chỉ khi `sync_status` là `pending` hoặc `failed` và đơn chưa huỷ, ngược lại 409 `ORDER_LOCKED`. Sau khi sửa, đơn về `pending`.
+- **Huỷ đơn** `POST /api/orders/:id/cancel` body `{ reason }` (bắt buộc): cùng điều kiện như sửa. Đơn chuyển `order_status = 3`, lưu `cancel_reason`/`cancelled_at`, không bị xoá. Đơn huỷ không gửi sang MISA được (409 `ORDER_CANCELLED`). Đơn đã gửi sang MISA phải huỷ chứng từ trên AMIS.
+- **Đơn quá hạn**: đơn `submitted` (hoặc `submitting` còn sót sau khi server dừng) chờ quá `SUBMITTED_STALE_HOURS` giờ (mặc định 24) có `is_stale = true`. MISA không có API tra cứu chứng từ nên webhook là tín hiệu duy nhất.
+- **Xác nhận thủ công** `POST /api/orders/:id/confirm-misa` body `{ misa_refid?, note? }`: khi kế toán đã thấy chứng từ trên AMIS. Đơn chuyển `synced` với `confirmed_manually = true`. Chỉ áp dụng cho đơn đã từng gửi (`submitted`/`submitting`/`failed`), ngược lại 409 `NOT_SUBMITTED`.
+- **Lịch sử**: mỗi đơn có `history: [{ at, action, detail }]` (tối đa 100 mục). `action` ∈ created, edited, cancelled, submit, submit_forced, submitted, submit_failed, callback_confirmed, callback_failed, callback_delivery, manual_confirm.
+- `GET /api/orders` trả thêm các trường tính toán (không lưu): `is_stale`, `waiting_hours`, `can_edit`, và `meta.stale_after_hours`.
+- **Tồn kho theo kho**: `GET /api/inventory` trả thêm `balances_by_stock: { [stock_id]: số lượng }` bên cạnh tổng `quantity_balance`.
+
 ### 3.8. Bảo vệ dữ liệu khi `crm_db.json` hỏng
 Nếu file DB không parse được, server **không** thay bằng DB rỗng nữa: mọi thao tác đọc/ghi bị chặn (API trả 503), file hỏng được giữ nguyên và một bản sao được lưu thành `crm_db.json.corrupt-<thời gian>`. Sửa hoặc khôi phục file rồi khởi động lại server.
 
@@ -349,7 +358,7 @@ Cơ sở dữ liệu cục bộ lưu trữ thông tin dưới cấu trúc sau:
 4. Mở trình duyệt truy cập `http://localhost:5173`.
 
 ### Kiểm thử
-- Backend: `npm test` trong `/backend` chạy `test_db.js`, `test_stampede.js`, `test_sync.js`, `test_callback.js`.
+- Backend: `npm test` trong `/backend` chạy `test_db.js`, `test_stampede.js`, `test_sync.js`, `test_order_ops.js`, `test_callback.js`.
   - Mỗi file import `test_isolate.js` **đầu tiên**: tiến trình chuyển sang một thư mục tạm riêng trước khi `db.js` được nạp, nên test không bao giờ đọc, ghi hay xoá `crm_db.json` / `.env` thật. Thư mục tạm bị xoá khi test kết thúc.
   - MISA được giả lập (mock `axios.post`). Server chạy ngay trong tiến trình test trên một cổng ngẫu nhiên, nên không cần mạng hay server đang chạy sẵn.
 - Frontend: `npm run lint` và `npm run build` trong `/frontend`.

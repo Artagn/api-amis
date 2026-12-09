@@ -9,7 +9,13 @@ import {
   getPaymentTerms,
   getWarehouses
 } from './misaClient.js';
-import { validateOrderInput, validateConfigInput, validateCallbackPayload } from './validation.js';
+import {
+  validateOrderInput,
+  validateConfigInput,
+  validateCallbackPayload,
+  validateConfirmMisaInput,
+  validateCancelInput
+} from './validation.js';
 import { computeLineAmounts, computeOrderTotals } from './orderMath.js';
 
 const app = express();
@@ -262,6 +268,93 @@ app.get('/api/warehouses', async (req, res) => {
 // concurrent requests from creating duplicate vouchers).
 const syncInFlight = new Set();
 
+// --- Order helpers -----------------------------------------------------------
+
+// An order still waiting for MISA's confirmation after this many hours is flagged
+// as stale (MISA has no API to query a voucher, so the webhook is the only signal).
+const SUBMITTED_STALE_HOURS = Number(process.env.SUBMITTED_STALE_HOURS) > 0
+  ? Number(process.env.SUBMITTED_STALE_HOURS)
+  : 24;
+const MAX_HISTORY_ENTRIES = 100;
+
+/** Append an audit entry to the order's history (oldest entries are trimmed). */
+function addHistory(order, action, detail = '') {
+  if (!Array.isArray(order.history)) order.history = [];
+  order.history.push({ at: new Date().toISOString(), action, detail });
+  if (order.history.length > MAX_HISTORY_ENTRIES) {
+    order.history.splice(0, order.history.length - MAX_HISTORY_ENTRIES);
+  }
+}
+
+const isCancelled = (order) => order.order_status === 3;
+
+/** Orders can be edited or cancelled only before they were sent to MISA. */
+function isEditable(order) {
+  return !isCancelled(order) && (order.sync_status === 'pending' || order.sync_status === 'failed');
+}
+
+/** Derived, read-only fields added to API responses (never stored). */
+function withComputedFields(order, now = Date.now()) {
+  const waiting = order.sync_status === 'submitted' ||
+    (order.sync_status === 'submitting' && !syncInFlight.has(order.id));
+  const since = order.submitted_at || order.last_submit_at;
+  const waitingHours = waiting && since ? (now - new Date(since).getTime()) / 3600000 : 0;
+  return {
+    ...order,
+    history: order.history || [],
+    is_stale: waiting && waitingHours >= SUBMITTED_STALE_HOURS,
+    waiting_hours: waiting ? Math.floor(waitingHours) : null,
+    can_edit: isEditable(order) && !syncInFlight.has(order.id)
+  };
+}
+
+/** Normalized order fields from validated input (shared by create and edit). */
+function buildOrderFields(value) {
+  const { items } = value;
+  return {
+    order_code: value.order_code,
+    customer_id: value.customer_id,
+    customer_name: value.customer_name,
+    customer_code: value.customer_code,
+    order_date: value.order_date || new Date().toISOString().split('T')[0],
+    total_amount: computeOrderTotals(items).totalAmount,
+    delivery_date: value.delivery_date || null,
+    employee_id: value.employee_id || null,
+    employee_code: value.employee_code || null,
+    employee_name: value.employee_name || null,
+    payment_term_id: value.payment_term_id || null,
+    payment_term_code: value.payment_term_code || null,
+    payment_term_name: value.payment_term_name || null,
+    due_day: value.due_day ? Number(value.due_day) : 0,
+    journal_memo: value.journal_memo || '',
+    receiver: value.receiver || '',
+    items: items.map(item => {
+      const line = computeLineAmounts(item);
+      return {
+        item_id: item.item_id,
+        item_code: item.item_code,
+        item_name: item.item_name,
+        unit_id: item.unit_id,
+        unit_name: item.unit_name,
+        quantity: Number(item.quantity),
+        price: Number(item.price),
+        // Store the effective discount so CRM and MISA totals always match
+        discount_rate: line.discountRate,
+        discount_amount: line.discountAmount,
+        stock_id: item.stock_id || null,
+        stock_code: item.stock_code || null,
+        stock_name: item.stock_name || null,
+        quantity_delivered: 0,
+        quantity_remain: Number(item.quantity),
+        status: 0
+      };
+    })
+  };
+}
+
+const conflict = (message, code) => Object.assign(new HttpError(409, message), { code });
+
+
 /**
  * Send an order to MISA with duplicate protection.
  * State machine: pending|failed -> submitting -> submitted (MISA accepted, waiting
@@ -277,7 +370,10 @@ async function submitOrderToMisa(orderId, { force = false } = {}) {
       throw new HttpError(404, 'Order not found.');
     }
     if (syncInFlight.has(orderId)) {
-      throw Object.assign(new HttpError(409, 'Đơn hàng đang được gửi sang MISA, vui lòng đợi.'), { code: 'SYNC_IN_PROGRESS' });
+      throw conflict('Đơn hàng đang được gửi sang MISA, vui lòng đợi.', 'SYNC_IN_PROGRESS');
+    }
+    if (isCancelled(order)) {
+      throw conflict('Đơn hàng đã bị huỷ, không thể gửi sang MISA.', 'ORDER_CANCELLED');
     }
     if (order.sync_status === 'synced') {
       throw Object.assign(new HttpError(409, 'Đơn hàng đã được MISA xác nhận, không gửi lại để tránh tạo chứng từ trùng.'), { code: 'ALREADY_SYNCED' });
@@ -292,6 +388,8 @@ async function submitOrderToMisa(orderId, { force = false } = {}) {
     order.sync_status = 'submitting';
     order.sync_error = '';
     order.submit_attempts = (order.submit_attempts || 0) + 1;
+    order.last_submit_at = new Date().toISOString();
+    addHistory(order, force ? 'submit_forced' : 'submit', `Lần gửi thứ ${order.submit_attempts}`);
     snapshot = JSON.parse(JSON.stringify(order));
   });
 
@@ -305,6 +403,7 @@ async function submitOrderToMisa(orderId, { force = false } = {}) {
       if (order.sync_status === 'submitting') {
         order.sync_status = 'submitted';
         order.submitted_at = new Date().toISOString();
+        addHistory(order, 'submitted', 'MISA đã tiếp nhận lệnh save, chờ xác nhận.');
       }
       if (result.misa_refid && !order.misa_refid) {
         order.misa_refid = result.misa_refid;
@@ -320,6 +419,7 @@ async function submitOrderToMisa(orderId, { force = false } = {}) {
       if (order.sync_status === 'submitting') {
         order.sync_status = 'failed';
         order.sync_error = syncError.message;
+        addHistory(order, 'submit_failed', syncError.message);
       }
       finalOrder = order;
     });
@@ -335,8 +435,9 @@ app.get('/api/orders', async (req, res) => {
   try {
     const db = await getDb();
     // Return orders sorted by date descending with backward compatibility mapping
+    const now = Date.now();
     const sortedOrders = db.orders.map(order => ({
-      ...order,
+      ...withComputedFields(order, now),
       order_status: order.order_status !== undefined ? order.order_status : 0,
       delivery_status: order.delivery_status !== undefined ? order.delivery_status : 0,
       items: (order.items || []).map(item => ({
@@ -345,7 +446,7 @@ app.get('/api/orders', async (req, res) => {
         quantity_remain: item.quantity_remain !== undefined ? item.quantity_remain : item.quantity
       }))
     })).sort((a, b) => new Date(b.order_date) - new Date(a.order_date));
-    res.json({ success: true, data: sortedOrders });
+    res.json({ success: true, data: sortedOrders, meta: { stale_after_hours: SUBMITTED_STALE_HOURS } });
   } catch (error) {
     sendError(res, error);
   }
@@ -357,84 +458,27 @@ app.post('/api/orders', async (req, res) => {
     if (errors.length > 0) {
       return res.status(400).json({ success: false, error: errors.join(' ') });
     }
-    const {
-      order_code,
-      customer_id,
-      customer_name,
-      customer_code,
-      order_date,
-      items,
-      syncImmediately,
-      delivery_date,
-      employee_id,
-      employee_code,
-      employee_name,
-      payment_term_id,
-      payment_term_code,
-      payment_term_name,
-      due_day,
-      journal_memo,
-      receiver
-    } = value;
-
+    const { order_code, syncImmediately } = value;
     const orderId = crypto.randomUUID();
     const newOrder = {
       id: orderId,
-      order_code,
-      customer_id,
-      customer_name,
-      customer_code,
-      order_date: order_date || new Date().toISOString().split('T')[0],
-      total_amount: computeOrderTotals(items).totalAmount,
-      
-      // New fields
-      delivery_date: delivery_date || null,
-      employee_id: employee_id || null,
-      employee_code: employee_code || null,
-      employee_name: employee_name || null,
-      payment_term_id: payment_term_id || null,
-      payment_term_code: payment_term_code || null,
-      payment_term_name: payment_term_name || null,
-      due_day: due_day ? Number(due_day) : 0,
-      journal_memo: journal_memo || '',
-      receiver: receiver || '',
-      
-      items: items.map(item => ({
-        item_id: item.item_id,
-        item_code: item.item_code,
-        item_name: item.item_name,
-        unit_id: item.unit_id,
-        unit_name: item.unit_name,
-        quantity: Number(item.quantity),
-        price: Number(item.price),
-        // Store the effective discount so CRM and MISA totals always match
-        discount_rate: computeLineAmounts(item).discountRate,
-        discount_amount: computeLineAmounts(item).discountAmount,
-        
-        // New line fields
-        stock_id: item.stock_id || null,
-        stock_code: item.stock_code || null,
-        stock_name: item.stock_name || null,
-        quantity_delivered: 0,
-        quantity_remain: Number(item.quantity),
-        status: 0
-      })),
-      
+      ...buildOrderFields(value),
       sync_status: 'pending',
       sync_error: '',
       synced_at: null,
       misa_refid: null,
-      
-      // Delivery status defaults
       order_status: 0,
       delivery_status: 0,
-      last_callback_at: null
+      last_callback_at: null,
+      created_at: new Date().toISOString(),
+      history: []
     };
+    addHistory(newOrder, 'created');
 
     // Save order locally (uniqueness checked inside the DB lock to avoid races)
     await updateDb(async (db) => {
       if (db.orders.some(o => o.order_code === order_code)) {
-        throw new HttpError(409, `Order code "${order_code}" already exists.`);
+        throw conflict(`Mã đơn "${order_code}" đã tồn tại.`, 'DUPLICATE_ORDER_CODE');
       }
       db.orders.push(newOrder);
     });
@@ -452,7 +496,117 @@ app.post('/api/orders', async (req, res) => {
       }
     }
 
-    res.json({ success: true, data: responseOrder });
+    res.json({ success: true, data: withComputedFields(responseOrder) });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+// Edit an order that has not been sent to MISA yet (pending / failed)
+app.put('/api/orders/:id', async (req, res) => {
+  const { id } = req.params;
+  try {
+    const { errors, value } = validateOrderInput(req.body);
+    if (errors.length > 0) {
+      return res.status(400).json({ success: false, error: errors.join(' ') });
+    }
+
+    let updated = null;
+    await updateDb(async (db) => {
+      const order = db.orders.find(o => o.id === id);
+      if (!order) throw new HttpError(404, 'Order not found.');
+      if (syncInFlight.has(id)) throw conflict('Đơn hàng đang được gửi sang MISA, vui lòng đợi.', 'SYNC_IN_PROGRESS');
+      if (!isEditable(order)) {
+        throw conflict('Chỉ sửa được đơn chưa gửi sang MISA (Chờ đồng bộ hoặc Lỗi đồng bộ) và chưa bị huỷ.', 'ORDER_LOCKED');
+      }
+      if (db.orders.some(o => o.id !== id && o.order_code === value.order_code)) {
+        throw conflict(`Mã đơn "${value.order_code}" đã tồn tại.`, 'DUPLICATE_ORDER_CODE');
+      }
+      Object.assign(order, buildOrderFields(value), {
+        sync_status: 'pending',
+        sync_error: '',
+        delivery_status: 0,
+        updated_at: new Date().toISOString()
+      });
+      addHistory(order, 'edited');
+      updated = order;
+    });
+
+    console.log(`[Server] Order ${updated.order_code} edited.`);
+    let responseOrder = updated;
+    if (value.syncImmediately) {
+      try {
+        responseOrder = await submitOrderToMisa(id);
+      } catch (syncError) {
+        responseOrder = syncError.order || { ...updated, sync_status: 'failed', sync_error: syncError.message };
+      }
+    }
+    res.json({ success: true, data: withComputedFields(responseOrder) });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+// Cancel an order that has not been sent to MISA yet (kept for audit, not deleted)
+app.post('/api/orders/:id/cancel', async (req, res) => {
+  const { id } = req.params;
+  try {
+    const { errors, value } = validateCancelInput(req.body);
+    if (errors.length > 0) {
+      return res.status(400).json({ success: false, error: errors.join(' ') });
+    }
+    let cancelled = null;
+    await updateDb(async (db) => {
+      const order = db.orders.find(o => o.id === id);
+      if (!order) throw new HttpError(404, 'Order not found.');
+      if (syncInFlight.has(id)) throw conflict('Đơn hàng đang được gửi sang MISA, vui lòng đợi.', 'SYNC_IN_PROGRESS');
+      if (isCancelled(order)) throw conflict('Đơn hàng đã bị huỷ trước đó.', 'ORDER_CANCELLED');
+      if (!isEditable(order)) {
+        throw conflict('Đơn đã gửi sang MISA: cần huỷ chứng từ trên AMIS, CRM không thể tự huỷ.', 'ORDER_LOCKED');
+      }
+      order.order_status = 3;
+      order.cancelled_at = new Date().toISOString();
+      order.cancel_reason = value.reason;
+      addHistory(order, 'cancelled', value.reason);
+      cancelled = order;
+    });
+    console.log(`[Server] Order ${cancelled.order_code} cancelled.`);
+    res.json({ success: true, data: withComputedFields(cancelled) });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+// Manually confirm that MISA has the voucher (when the webhook never arrived).
+// MISA offers no API to look a voucher up, so a person checks in AMIS and confirms.
+app.post('/api/orders/:id/confirm-misa', async (req, res) => {
+  const { id } = req.params;
+  try {
+    const { errors, value } = validateConfirmMisaInput(req.body);
+    if (errors.length > 0) {
+      return res.status(400).json({ success: false, error: errors.join(' ') });
+    }
+    let confirmed = null;
+    await updateDb(async (db) => {
+      const order = db.orders.find(o => o.id === id);
+      if (!order) throw new HttpError(404, 'Order not found.');
+      if (syncInFlight.has(id)) throw conflict('Đơn hàng đang được gửi sang MISA, vui lòng đợi.', 'SYNC_IN_PROGRESS');
+      if (isCancelled(order)) throw conflict('Đơn hàng đã bị huỷ.', 'ORDER_CANCELLED');
+      if (order.sync_status === 'synced') throw conflict('Đơn hàng đã được xác nhận trước đó.', 'ALREADY_SYNCED');
+      if (order.sync_status === 'pending') {
+        throw conflict('Đơn chưa từng được gửi sang MISA, không thể xác nhận.', 'NOT_SUBMITTED');
+      }
+      order.sync_status = 'synced';
+      order.sync_error = '';
+      order.synced_at = new Date().toISOString();
+      order.confirmed_manually = true;
+      if (value.misa_refid) order.misa_refid = value.misa_refid;
+      addHistory(order, 'manual_confirm',
+        [value.misa_refid && `Mã chứng từ MISA: ${value.misa_refid}`, value.note].filter(Boolean).join(' — '));
+      confirmed = order;
+    });
+    console.log(`[Server] Order ${confirmed.order_code} manually confirmed as present in MISA.`);
+    res.json({ success: true, data: withComputedFields(confirmed) });
   } catch (error) {
     sendError(res, error);
   }
@@ -468,7 +622,7 @@ app.post('/api/orders/:id/sync', async (req, res) => {
     const message = order.sync_status === 'synced'
       ? 'MISA đã xác nhận đơn hàng.'
       : 'Đã gửi đơn hàng sang MISA, đang chờ MISA xác nhận (callback).';
-    res.json({ success: true, message, data: order });
+    res.json({ success: true, message, data: withComputedFields(order) });
   } catch (error) {
     if (error.status !== 409 && error.status !== 404) {
       console.error('[Server] Manual sync failed:', error.message);
@@ -547,6 +701,7 @@ function applyCallbackToOrder(order, cb) {
       }
     }
 
+    addHistory(order, 'callback_delivery', `Trạng thái giao hàng: ${order.delivery_status}, trạng thái đơn: ${order.order_status}`);
     console.log(`[Callback] Processed delivery_sim for order ${order.order_code}. Derived delivery_status: ${order.delivery_status}, order_status: ${order.order_status}`);
     return true;
   }
@@ -565,6 +720,8 @@ function applyCallbackToOrder(order, cb) {
     order.sync_status = 'failed';
     order.sync_error = cb.error_message || 'MISA Save failed (asynchronous error).';
   }
+  addHistory(order, isSuccess ? 'callback_confirmed' : 'callback_failed',
+    isSuccess ? (cb.misa_refid ? `Mã chứng từ MISA: ${cb.misa_refid}` : '') : order.sync_error);
   console.log(`[Callback] Processed ${cb.callback_type || 'default'} callback for order ${order.order_code}. sync_status: ${order.sync_status}`);
   return true;
 }

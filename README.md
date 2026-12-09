@@ -34,13 +34,14 @@ Lần đầu mở UI, app sẽ hỏi **API key**: nhập giá trị `CRM_API_KEY
 | `ENCRYPTION_KEY` | Tự sinh | 64 ký tự hex. Đổi key này thì không đọc được thông tin đăng nhập đã lưu. |
 | `CORS_ORIGINS` | Không | Các origin trình duyệt được phép gọi API. Mặc định `http://localhost:5173,http://127.0.0.1:5173`. |
 | `PORT` | Không | Cổng backend, mặc định `5000`. |
+| `SUBMITTED_STALE_HOURS` | Không | Sau bao nhiêu giờ chờ MISA xác nhận thì đơn bị đánh dấu "Quá hạn". Mặc định `24`. |
 
 Frontend đọc `VITE_API_URL` (mặc định `http://localhost:5000/api`).
 
 ## Kiểm thử
 
 ```bash
-cd backend && npm test               # DB, token, đồng bộ, webhook (MISA được giả lập)
+cd backend && npm test               # DB, token, đồng bộ, sửa/huỷ đơn, webhook (MISA được giả lập)
 cd frontend && npm run lint && npm run build
 ```
 

@@ -12,6 +12,43 @@ function generateOrderCode() {
 
 const getJson = async (path) => (await apiFetch(path)).json();
 
+const EMPTY_LINE = { item_id: '', stock_id: '', quantity: 1, price: 0, discount_type: 'none', discount_value: 0 };
+
+/** Convert a saved order line back into form state (keeps a percent discount when it was one). */
+function toFormLine(item) {
+  const lineTotal = (Number(item.quantity) || 0) * (Number(item.price) || 0);
+  const rate = Number(item.discount_rate) || 0;
+  const amount = Number(item.discount_amount) || 0;
+  let discount_type = 'none';
+  let discount_value = 0;
+  if (rate > 0 && Number.isInteger(rate * 100) && Math.abs(lineTotal * rate / 100 - amount) < 0.5) {
+    discount_type = 'percent';
+    discount_value = rate;
+  } else if (amount > 0) {
+    discount_type = 'amount';
+    discount_value = amount;
+  }
+  return {
+    item_id: item.item_id || '',
+    stock_id: item.stock_id || '',
+    quantity: Number(item.quantity) || 1,
+    price: Number(item.price) || 0,
+    discount_type,
+    discount_value
+  };
+}
+
+/**
+ * Stock available for a line: the balance of its chosen warehouse when MISA
+ * returned a per-warehouse breakdown, otherwise the total across warehouses.
+ */
+function availableStock(itemInfo, stockId) {
+  if (itemInfo.quantity_balance === undefined) return undefined;
+  const byStock = itemInfo.balances_by_stock || {};
+  if (stockId && Object.keys(byStock).length > 0) return byStock[stockId] || 0;
+  return itemInfo.quantity_balance;
+}
+
 // Customers & inventory bypass the backend cache to get real-time stock levels.
 // Customers are loaded first: that reload also refreshes the employees cache.
 async function fetchMasterData() {
@@ -27,7 +64,9 @@ async function fetchMasterData() {
   return { custData, invData, empData, ptData, whData };
 }
 
-function CreateOrder({ setCurrentPage }) {
+function CreateOrder({ setCurrentPage, editingOrder = null, onDone }) {
+  const isEditing = !!editingOrder;
+  const goBack = () => (onDone ? onDone() : setCurrentPage(isEditing ? 'orders' : 'dashboard'));
   // Master lists loaded from MISA
   const [customers, setCustomers] = useState([]);
   const [inventory, setInventory] = useState([]);
@@ -40,21 +79,22 @@ function CreateOrder({ setCurrentPage }) {
   const [error, setError] = useState('');
   
   // Order state
-  const [orderCode, setOrderCode] = useState(generateOrderCode);
-  const [orderDate, setOrderDate] = useState(new Date().toISOString().split('T')[0]);
-  const [deliveryDate, setDeliveryDate] = useState('');
+  // Edit mode starts from the saved order; create mode from defaults
+  const [orderCode, setOrderCode] = useState(() => editingOrder?.order_code || generateOrderCode());
+  const [orderDate, setOrderDate] = useState(() => editingOrder?.order_date || new Date().toISOString().split('T')[0]);
+  const [deliveryDate, setDeliveryDate] = useState(editingOrder?.delivery_date || '');
   
-  const [selectedCustomerId, setSelectedCustomerId] = useState('');
-  const [receiver, setReceiver] = useState('');
-  const [journalMemo, setJournalMemo] = useState('');
-  const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
-  const [selectedPaymentTermId, setSelectedPaymentTermId] = useState('');
-  const [dueDay, setDueDay] = useState(0);
+  const [selectedCustomerId, setSelectedCustomerId] = useState(editingOrder?.customer_id || '');
+  const [receiver, setReceiver] = useState(editingOrder?.receiver || '');
+  const [journalMemo, setJournalMemo] = useState(editingOrder?.journal_memo || '');
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState(editingOrder?.employee_id || '');
+  const [selectedPaymentTermId, setSelectedPaymentTermId] = useState(editingOrder?.payment_term_id || '');
+  const [dueDay, setDueDay] = useState(editingOrder?.due_day || 0);
 
-  const [orderItems, setOrderItems] = useState([
-    { item_id: '', stock_id: '', quantity: 1, price: 0, discount_type: 'none', discount_value: 0 }
-  ]);
-  const [syncImmediately, setSyncImmediately] = useState(true);
+  const [orderItems, setOrderItems] = useState(() =>
+    editingOrder?.items?.length ? editingOrder.items.map(toFormLine) : [{ ...EMPTY_LINE }]
+  );
+  const [syncImmediately, setSyncImmediately] = useState(!isEditing);
 
   // When payment term changes, set the default due days
   const handlePaymentTermChange = (paymentTermId) => {
@@ -91,7 +131,7 @@ function CreateOrder({ setCurrentPage }) {
   }, []);
 
   const handleAddItem = () => {
-    setOrderItems([...orderItems, { item_id: '', stock_id: '', quantity: 1, price: 0, discount_type: 'none', discount_value: 0 }]);
+    setOrderItems([...orderItems, { ...EMPTY_LINE }]);
   };
 
   const handleRemoveItem = (index) => {
@@ -102,7 +142,7 @@ function CreateOrder({ setCurrentPage }) {
 
   const handleItemChange = (index, field, value) => {
     const newItems = [...orderItems];
-    newItems[index][field] = value;
+    newItems[index] = { ...newItems[index], [field]: value };
     
     // Auto-populate price if item selection changed
     if (field === 'item_id') {
@@ -118,6 +158,21 @@ function CreateOrder({ setCurrentPage }) {
   // Helper calculations
   const getItemDetails = (itemId) => {
     return inventory.find(item => item.inventory_item_id === itemId) || {};
+  };
+
+  // Quantity ordered per item+warehouse across all lines (the same item may appear twice)
+  const requestedByKey = orderItems.reduce((acc, line) => {
+    if (!line.item_id) return acc;
+    const key = `${line.item_id}|${line.stock_id || ''}`;
+    acc[key] = (acc[key] || 0) + (Number(line.quantity) || 0);
+    return acc;
+  }, {});
+
+  const getStockStatus = (line) => {
+    const info = getItemDetails(line.item_id);
+    const available = availableStock(info, line.stock_id);
+    const requested = requestedByKey[`${line.item_id}|${line.stock_id || ''}`] || 0;
+    return { available, requested, exceeds: available !== undefined && requested > available };
   };
 
   const calculateLineTotal = (item) => {
@@ -160,6 +215,26 @@ function CreateOrder({ setCurrentPage }) {
     const invalidItem = orderItems.find(item => !item.item_id || item.quantity <= 0);
     if (invalidItem) {
       alert('Vui lòng chọn đầy đủ sản phẩm và số lượng hợp lệ!');
+      return;
+    }
+
+    // Warn (not block) when a line exceeds the stock of its warehouse
+    const shortages = [];
+    const seen = new Set();
+    orderItems.forEach(line => {
+      const key = `${line.item_id}|${line.stock_id || ''}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const { available, requested, exceeds } = getStockStatus(line);
+      if (exceeds) {
+        const info = getItemDetails(line.item_id);
+        const wh = warehouses.find(w => w.stock_id === line.stock_id);
+        shortages.push(`- ${info.inventory_item_code}${wh ? ` (kho ${wh.stock_code})` : ''}: đặt ${requested}, tồn ${available}`);
+      }
+    });
+    if (shortages.length > 0 && !window.confirm(
+      `Một số dòng vượt tồn kho trên AMIS:\n${shortages.join('\n')}\n\nVẫn lưu đơn hàng?`
+    )) {
       return;
     }
 
@@ -227,8 +302,8 @@ function CreateOrder({ setCurrentPage }) {
     };
 
     try {
-      const response = await apiFetch(`/orders`, {
-        method: 'POST',
+      const response = await apiFetch(isEditing ? `/orders/${editingOrder.id}` : '/orders', {
+        method: isEditing ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
@@ -240,9 +315,10 @@ function CreateOrder({ setCurrentPage }) {
         } else if (syncImmediately) {
           alert('Đơn hàng đã được lưu và gửi sang MISA. Trạng thái sẽ chuyển sang "Đã sync" khi MISA xác nhận (callback).');
         } else {
-          alert('Đơn hàng đã được lưu cục bộ thành công.');
+          alert(isEditing ? 'Đã lưu thay đổi đơn hàng.' : 'Đơn hàng đã được lưu cục bộ thành công.');
         }
-        setCurrentPage('orders');
+        if (onDone) onDone();
+        else setCurrentPage('orders');
       } else {
         setError(resData.error || 'Lỗi khi tạo đơn hàng.');
       }
@@ -272,12 +348,16 @@ function CreateOrder({ setCurrentPage }) {
     <div className="create-order-container">
       {/* Header navigations */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '32px' }}>
-        <button className="btn btn-secondary btn-icon" onClick={() => setCurrentPage('dashboard')}>
+        <button className="btn btn-secondary btn-icon" onClick={goBack}>
           <ArrowLeft size={18} />
         </button>
         <div>
-          <h1 style={{ fontSize: '28px' }}>Lập Đơn Đặt Hàng</h1>
-          <p style={{ color: '#94a3b8', fontSize: '14px' }}>Tạo đơn đặt hàng mới kết nối trực tiếp khách hàng, nhân viên & kho của AMIS.</p>
+          <h1 style={{ fontSize: '28px' }}>{isEditing ? `Sửa Đơn ${editingOrder.order_code}` : 'Lập Đơn Đặt Hàng'}</h1>
+          <p style={{ color: '#94a3b8', fontSize: '14px' }}>
+            {isEditing
+              ? 'Chỉ sửa được đơn chưa gửi sang MISA. Lưu xong đơn sẽ về trạng thái "Chờ đồng bộ".'
+              : 'Tạo đơn đặt hàng mới kết nối trực tiếp khách hàng, nhân viên & kho của AMIS.'}
+          </p>
         </div>
       </div>
 
@@ -447,7 +527,9 @@ function CreateOrder({ setCurrentPage }) {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             {orderItems.map((item, index) => {
               const itemInfo = getItemDetails(item.item_id);
-              const isLowStock = itemInfo.quantity_balance !== undefined && item.quantity > itemInfo.quantity_balance;
+              const stock = getStockStatus(item);
+              const isLowStock = stock.exceeds;
+              const selectedWh = warehouses.find(w => w.stock_id === item.stock_id);
               
               return (
                 <div 
@@ -481,7 +563,10 @@ function CreateOrder({ setCurrentPage }) {
                     </select>
                     {item.item_id && (
                       <span style={{ fontSize: '11px', color: '#64748b', marginTop: '4px', display: 'block' }}>
-                        DVT: <strong>{itemInfo.unit_name}</strong> | Tồn AMIS: <strong style={{ color: itemInfo.quantity_balance <= 0 ? '#ef4444' : '#10b981' }}>{itemInfo.quantity_balance || 0}</strong>
+                        DVT: <strong>{itemInfo.unit_name}</strong> | Tồn {selectedWh ? `kho ${selectedWh.stock_code}` : 'tất cả kho'}: <strong style={{ color: (stock.available || 0) <= 0 ? '#ef4444' : '#10b981' }}>{stock.available || 0}</strong>
+                        {selectedWh && stock.available !== itemInfo.quantity_balance && (
+                          <> (tổng: {itemInfo.quantity_balance || 0})</>
+                        )}
                       </span>
                     )}
                   </div>
@@ -517,7 +602,7 @@ function CreateOrder({ setCurrentPage }) {
                     />
                     {isLowStock && (
                       <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '10px', color: '#f59e0b', marginTop: '4px' }}>
-                        <AlertTriangle size={12} /> Vượt tồn kho
+                        <AlertTriangle size={12} /> Vượt tồn kho ({stock.requested}/{stock.available})
                       </span>
                     )}
                   </div>
@@ -655,7 +740,7 @@ function CreateOrder({ setCurrentPage }) {
               ) : (
                 <>
                   <FileText size={18} />
-                  Lưu đơn hàng
+                  {isEditing ? 'Lưu thay đổi' : 'Lưu đơn hàng'}
                 </>
               )}
             </button>
