@@ -23,8 +23,8 @@ function getBaseUrl(env) {
   return env === 'prod' ? 'https://actapp.misa.vn' : 'https://testactapp.misa.vn';
 }
 
-// Perform MISA Connect, saving to DB and returning token details
-export async function performConnect(config) {
+/** Call MISA connect and return the token data, without storing anything. */
+async function requestToken(config) {
   if (!config.access_code || !config.org_company_code) {
     throw new Error('MISA connection credentials are not configured.');
   }
@@ -45,8 +45,13 @@ export async function performConnect(config) {
     throw new Error(`MISA Authentication failed: ${errorMsg}`);
   }
 
-  const tokenData = JSON.parse(response.data.Data);
-  
+  return JSON.parse(response.data.Data);
+}
+
+// Perform MISA Connect, saving to DB and returning token details
+export async function performConnect(config) {
+  const tokenData = await requestToken(config);
+
   await updateDb(async (db) => {
     db.auth.access_token = tokenData.access_token;
     db.auth.expired_time = tokenData.expired_time;
@@ -154,6 +159,24 @@ export async function misaPost(url, payload, timeout) {
 }
 
 
+/**
+ * Check credentials without saving them: connect, then read one account object
+ * with that token. Nothing is written to the DB or the token cache, so a wrong
+ * value typed in the settings form never replaces a working configuration.
+ */
+export async function testConnection(config) {
+  const tokenData = await requestToken(config);
+  const response = await axios.post(
+    `${getBaseUrl(config.env)}/apir/sync/actopen/get_dictionary`,
+    { data_type: 1, branch_id: null, skip: 0, take: 1, app_id: config.app_id || '', last_sync_time: null },
+    { headers: { 'X-MISA-AccessToken': tokenData.access_token }, timeout: 15000 }
+  );
+  if (!response.data || !response.data.Success) {
+    throw new Error(`Đăng nhập được nhưng không đọc được danh mục: ${response.data?.ErrorMessage || 'Unknown error'}`);
+  }
+  return { ok: true };
+}
+
 const PAGE_SIZE = 100;
 const MAX_PAGES = 100; // guard against endless paging (max 10,000 records per list)
 
@@ -254,26 +277,30 @@ export async function getInventory() {
     getStockBalances()
   ]);
 
-  // 3. Merge stock balances into inventory items
-  const balanceMap = {};
+  // Merge stock balances into inventory items: total plus a per-warehouse breakdown,
+  // so the order form can warn when a line exceeds the stock of its chosen warehouse.
+  const totals = {};
+  const byStock = {};
   balances.forEach(bal => {
-    if (!balanceMap[bal.inventory_item_id]) {
-      balanceMap[bal.inventory_item_id] = 0;
+    const itemId = bal.inventory_item_id;
+    const qty = Number(bal.quantity_balance) || 0;
+    totals[itemId] = (totals[itemId] || 0) + qty;
+    if (bal.stock_id) {
+      byStock[itemId] = byStock[itemId] || {};
+      byStock[itemId][bal.stock_id] = (byStock[itemId][bal.stock_id] || 0) + qty;
     }
-    balanceMap[bal.inventory_item_id] += bal.quantity_balance || 0;
   });
 
-  const mergedInventory = items.map(item => {
-    return {
-      inventory_item_id: item.inventory_item_id,
-      inventory_item_code: item.inventory_item_code,
-      inventory_item_name: item.inventory_item_name,
-      unit_id: item.unit_id,
-      unit_name: item.unit_name || 'Cái',
-      unit_price: item.unit_price || 0,
-      quantity_balance: balanceMap[item.inventory_item_id] || 0
-    };
-  });
+  const mergedInventory = items.map(item => ({
+    inventory_item_id: item.inventory_item_id,
+    inventory_item_code: item.inventory_item_code,
+    inventory_item_name: item.inventory_item_name,
+    unit_id: item.unit_id,
+    unit_name: item.unit_name || 'Cái',
+    unit_price: item.unit_price || 0,
+    quantity_balance: totals[item.inventory_item_id] || 0,
+    balances_by_stock: byStock[item.inventory_item_id] || {}
+  }));
 
   console.log(`[MISA Client] Combined inventory items: ${mergedInventory.length}`);
   return mergedInventory;

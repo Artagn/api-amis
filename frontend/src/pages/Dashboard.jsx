@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react';
-import { ShoppingBag, CheckCircle, AlertCircle, RefreshCw, PackageOpen } from 'lucide-react';
+import { ShoppingBag, CheckCircle, AlertCircle, RefreshCw, PackageOpen, Clock } from 'lucide-react';
 
 import { apiFetch } from '../api';
 
-function Dashboard({ setCurrentPage }) {
+function Dashboard({ setCurrentPage, onOpenOrders }) {
+  const openOrders = (filter) => (onOpenOrders ? onOpenOrders(filter) : setCurrentPage('orders'));
   const [orders, setOrders] = useState([]);
   const [inventory, setInventory] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -42,14 +43,16 @@ function Dashboard({ setCurrentPage }) {
   }, []);
 
 
-  // Compute stats
-  const totalOrders = orders.length;
-  const syncedOrders = orders.filter(o => o.sync_status === 'synced').length;
+  // Compute stats (cancelled orders are excluded)
+  const activeOrders = orders.filter(o => o.order_status !== 3);
+  const totalOrders = activeOrders.length;
+  const syncedOrders = activeOrders.filter(o => o.sync_status === 'synced').length;
   // "Chờ đồng bộ" also counts orders sent to MISA that are still waiting for its callback
-  const pendingOrders = orders.filter(o => ['pending', 'submitting', 'submitted'].includes(o.sync_status)).length;
-  const failedOrders = orders.filter(o => o.sync_status === 'failed').length;
+  const pendingOrders = activeOrders.filter(o => ['pending', 'submitting', 'submitted'].includes(o.sync_status)).length;
+  const failedOrders = activeOrders.filter(o => o.sync_status === 'failed').length;
+  const staleOrders = activeOrders.filter(o => o.is_stale);
   
-  const totalRevenue = orders.reduce((sum, o) => sum + o.total_amount, 0);
+  const totalRevenue = activeOrders.reduce((sum, o) => sum + o.total_amount, 0);
 
   // Filter low stock items (quantity_balance <= 10)
   const lowStockItems = inventory
@@ -86,6 +89,22 @@ function Dashboard({ setCurrentPage }) {
       {error && (
         <div className="glass-panel" style={{ padding: '16px', background: 'rgba(239, 68, 68, 0.1)', borderColor: 'rgba(239, 68, 68, 0.2)', color: '#f87171', marginBottom: '24px' }}>
           {error}
+        </div>
+      )}
+
+      {staleOrders.length > 0 && (
+        <div
+          className="glass-panel"
+          role="button"
+          onClick={() => openOrders('stale')}
+          style={{ padding: '16px', background: 'rgba(245, 158, 11, 0.1)', borderColor: 'rgba(245, 158, 11, 0.3)', color: '#fbbf24', marginBottom: '24px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '12px' }}
+        >
+          <Clock size={20} />
+          <span>
+            <strong>{staleOrders.length} đơn</strong> đã gửi sang MISA nhưng chờ xác nhận quá lâu
+            ({staleOrders.map(o => o.order_code).slice(0, 3).join(', ')}{staleOrders.length > 3 ? ', …' : ''}).
+            Kiểm tra chứng từ trên AMIS rồi xác nhận hoặc gửi lại. Bấm để xem.
+          </span>
         </div>
       )}
 
@@ -143,7 +162,7 @@ function Dashboard({ setCurrentPage }) {
             <h3 style={{ fontSize: '18px' }}>Đơn hàng gần đây</h3>
             <button 
               className="btn btn-secondary btn-sm" 
-              onClick={() => setCurrentPage('orders')}
+              onClick={() => openOrders('all')}
               style={{ padding: '4px 8px', fontSize: '12px' }}
             >
               Xem tất cả

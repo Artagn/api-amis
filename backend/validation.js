@@ -289,3 +289,77 @@ export function validateCallbackPayload(body, now = Date.now()) {
 
   return { errors, value };
 }
+
+/** Body of POST /api/orders/:id/cancel: { reason } (required, for the audit trail). */
+export function validateCancelInput(body) {
+  const errors = [];
+  const reason = requiredString(errors, isPlainObject(body) ? body : {}, 'reason', 500);
+  return { errors, value: { reason } };
+}
+
+/** Body of POST /api/orders/:id/confirm-misa: { misa_refid?, note? }. */
+export function validateConfirmMisaInput(body) {
+  const errors = [];
+  const src = isPlainObject(body) ? body : {};
+  const value = {
+    misa_refid: optionalString(errors, src, 'misa_refid', 100),
+    note: optionalString(errors, src, 'note', 500)
+  };
+  return { errors, value };
+}
+
+/** Body of POST/PUT /api/bank-accounts. */
+export function validateBankAccountInput(body) {
+  const errors = [];
+  const src = isPlainObject(body) ? body : {};
+  const bank_bin = requiredString(errors, src, 'bank_bin', 6);
+  if (bank_bin && !/^\d{6}$/.test(bank_bin)) errors.push('bank_bin must be 6 digits (NAPAS BIN).');
+  const bank_name = requiredString(errors, src, 'bank_name', 100);
+  const account_number = requiredString(errors, src, 'account_number', 19);
+  if (account_number && !/^[A-Za-z0-9]+$/.test(account_number)) errors.push('account_number may only contain letters and digits.');
+  const account_name = requiredString(errors, src, 'account_name', 100);
+  if (src.is_default !== undefined && typeof src.is_default !== 'boolean') errors.push('is_default must be a boolean.');
+  return {
+    errors,
+    value: {
+      bank_bin,
+      bank_name,
+      bank_code: optionalString(errors, src, 'bank_code', 20),
+      account_number,
+      account_name: account_name ? account_name.toUpperCase() : account_name,
+      note: optionalString(errors, src, 'note', 200),
+      is_default: src.is_default === true
+    }
+  };
+}
+
+/** Body of POST /api/bank-transactions/:id/match: { allocations: [{ order_id, amount }] }. */
+export function validateMatchInput(body) {
+  const errors = [];
+  const src = isPlainObject(body) ? body : {};
+  const allocations = [];
+  if (!Array.isArray(src.allocations) || src.allocations.length === 0) {
+    errors.push('allocations must be a non-empty array.');
+  } else if (src.allocations.length > 50) {
+    errors.push('At most 50 allocations per transaction.');
+  } else {
+    const seen = new Set();
+    src.allocations.forEach((a, i) => {
+      if (!isPlainObject(a)) { errors.push(`allocations[${i}] must be an object.`); return; }
+      const order_id = requiredString(errors, a, 'order_id', 100);
+      const amount = toNumber(a.amount);
+      if (!Number.isFinite(amount) || amount <= 0) errors.push(`allocations[${i}].amount must be > 0.`);
+      if (order_id && seen.has(order_id)) errors.push(`allocations[${i}]: order listed twice.`);
+      seen.add(order_id);
+      allocations.push({ order_id, amount: Math.round(amount * 100) / 100 });
+    });
+  }
+  return { errors, value: { allocations, note: optionalString(errors, src, 'note', 500) } };
+}
+
+/** Body of POST /api/bank-transactions/:id/ignore: { reason } (required). */
+export function validateIgnoreInput(body) {
+  const errors = [];
+  const reason = requiredString(errors, isPlainObject(body) ? body : {}, 'reason', 500);
+  return { errors, value: { reason } };
+}

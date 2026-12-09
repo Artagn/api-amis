@@ -10,6 +10,7 @@ frontend/dist/
 # Local databases and locks
 crm_db.json
 crm_db.json.tmp
+crm_db.json.*
 
 # Local configurations
 .env

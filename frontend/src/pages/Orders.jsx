@@ -1,7 +1,9 @@
 import { Fragment, useState, useEffect } from 'react';
-import { RefreshCw, Search, Send, AlertTriangle, CheckCircle, Eye, EyeOff } from 'lucide-react';
+import { RefreshCw, Search, Send, AlertTriangle, CheckCircle, Eye, EyeOff, Pencil, XCircle, Clock, BadgeCheck, QrCode } from 'lucide-react';
 
 import { apiFetch } from '../api';
+import { PAYMENT_STATUS } from '../format';
+import PaymentQrModal from '../components/PaymentQrModal';
 
 const ORDER_STATUS_LABELS = {
   0: 'Chưa thực hiện',
@@ -10,18 +12,39 @@ const ORDER_STATUS_LABELS = {
   3: 'Đã hủy'
 };
 
+const HISTORY_LABELS = {
+  created: 'Tạo đơn',
+  edited: 'Sửa đơn',
+  cancelled: 'Huỷ đơn',
+  submit: 'Gửi sang MISA',
+  submit_forced: 'Gửi lại sang MISA (bắt buộc)',
+  submitted: 'MISA đã tiếp nhận',
+  submit_failed: 'Gửi MISA thất bại',
+  callback_confirmed: 'MISA xác nhận (callback)',
+  callback_failed: 'MISA báo lỗi (callback)',
+  callback_delivery: 'Cập nhật giao hàng (callback)',
+  manual_confirm: 'Xác nhận thủ công đã có trên MISA',
+  payment_matched: 'Ghép thanh toán',
+  payment_unmatched: 'Huỷ ghép thanh toán'
+};
+
+const isWaitingForMisa = (order) => order.sync_status === 'submitted' || order.sync_status === 'submitting';
+
 const DELIVERY_STATUS_LABELS = {
   0: 'Chưa giao',
   1: 'Đang giao',
   2: 'Đã giao đủ'
 };
 
-function Orders() {
+function Orders({ initialFilter = 'all', onEditOrder }) {
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [syncingId, setSyncingId] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterStatus, setFilterStatus] = useState('all');
+  const [filterStatus, setFilterStatus] = useState(initialFilter);
+  const [staleAfterHours, setStaleAfterHours] = useState(24);
+  const [actionId, setActionId] = useState(null);
+  const [qrOrder, setQrOrder] = useState(null);
   const [error, setError] = useState('');
   const [expandedOrderId, setExpandedOrderId] = useState(null);
 
@@ -62,6 +85,7 @@ function Orders() {
       const resData = await response.json();
       if (resData.success) {
         setOrders(resData.data);
+        if (resData.meta?.stale_after_hours) setStaleAfterHours(resData.meta.stale_after_hours);
       } else {
         setError(resData.error || 'Không thể lấy danh sách đơn hàng.');
       }
@@ -110,6 +134,50 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
     } finally {
       setSyncingId(null);
     }
+  };
+
+  // Shared POST helper for the order actions below
+  const postOrderAction = async (orderId, action, body, successMessage) => {
+    setActionId(orderId);
+    try {
+      const response = await apiFetch(`/orders/${orderId}/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      const resData = await response.json();
+      alert(resData.success ? successMessage : `Thao tác thất bại:\n${resData.error}`);
+      fetchOrders();
+    } catch (err) {
+      console.error(err);
+      alert('Lỗi kết nối mạng.');
+    } finally {
+      setActionId(null);
+    }
+  };
+
+  const handleCancel = (order) => {
+    const reason = window.prompt(`Huỷ đơn ${order.order_code}?\nNhập lý do huỷ (bắt buộc):`);
+    if (reason === null) return;
+    if (!reason.trim()) {
+      alert('Cần nhập lý do huỷ đơn.');
+      return;
+    }
+    postOrderAction(order.id, 'cancel', { reason: reason.trim() }, 'Đã huỷ đơn hàng.');
+  };
+
+  const handleConfirmMisa = (order) => {
+    if (!window.confirm(
+      `Chỉ dùng khi bạn ĐÃ KIỂM TRA trên AMIS và thấy chứng từ của đơn ${order.order_code}.\n\n` +
+      'Đánh dấu đơn là "Đã sync"?'
+    )) return;
+    const misaRefId = window.prompt('Mã/Số chứng từ trên MISA (không bắt buộc):', order.misa_refid || '');
+    if (misaRefId === null) return;
+    const note = window.prompt('Ghi chú (không bắt buộc, ví dụ: người kiểm tra):', '');
+    if (note === null) return;
+    postOrderAction(order.id, 'confirm-misa',
+      { misa_refid: misaRefId.trim() || undefined, note: note.trim() || undefined },
+      'Đã xác nhận đơn hàng có trên MISA.');
   };
 
   const handleSendSimCallback = async (e) => {
@@ -173,10 +241,15 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
       order.order_code.toLowerCase().includes(searchQuery.toLowerCase()) ||
       order.customer_name.toLowerCase().includes(searchQuery.toLowerCase());
       
-    const matchesStatus = 
-      filterStatus === 'all' || 
-      order.sync_status === filterStatus ||
-      (filterStatus === 'submitted' && order.sync_status === 'submitting');
+    const cancelled = order.order_status === 3;
+    const matchesStatus =
+      filterStatus === 'all' ||
+      (filterStatus === 'cancelled' && cancelled) ||
+      (filterStatus === 'stale' && order.is_stale) ||
+      (!cancelled && (
+        order.sync_status === filterStatus ||
+        (filterStatus === 'submitted' && order.sync_status === 'submitting')
+      ));
 
     return matchesSearch && matchesStatus;
   });
@@ -226,7 +299,7 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
         </div>
 
         {/* Status dropdown filter */}
-        <div style={{ width: '200px', display: 'flex', alignItems: 'center', gap: '12px' }}>
+        <div style={{ width: '260px', display: 'flex', alignItems: 'center', gap: '12px' }}>
           <span style={{ fontSize: '13px', color: '#64748b', whiteSpace: 'nowrap' }}>Đồng bộ:</span>
           <select 
             className="form-control form-select" 
@@ -238,7 +311,9 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
             <option value="synced">Đã đồng bộ</option>
             <option value="pending">Chờ đồng bộ</option>
             <option value="submitted">Chờ MISA xác nhận</option>
+            <option value="stale">Chờ xác nhận quá {staleAfterHours} giờ</option>
             <option value="failed">Lỗi đồng bộ</option>
+            <option value="cancelled">Đã huỷ</option>
           </select>
         </div>
       </div>
@@ -279,7 +354,20 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
                           <div>{order.customer_name}</div>
                           <span style={{ fontSize: '11px', color: '#64748b' }}>{order.customer_code}</span>
                         </td>
-                        <td style={{ fontWeight: 600 }}>{formatCurrency(order.total_amount)}</td>
+                        <td style={{ fontWeight: 600 }}>
+                          {formatCurrency(order.total_amount)}
+                          {order.order_status !== 3 && PAYMENT_STATUS[order.payment_status] && (
+                            <div>
+                              <span
+                                className={`badge ${PAYMENT_STATUS[order.payment_status].badge}`}
+                                style={{ marginTop: '4px', display: 'inline-flex' }}
+                                title={order.paid_amount > 0 ? `Đã thu ${formatCurrency(order.paid_amount)}` : ''}
+                              >
+                                {PAYMENT_STATUS[order.payment_status].label}
+                              </span>
+                            </div>
+                          )}
+                        </td>
                         <td>
                           <span 
                             className={`badge ${
@@ -307,6 +395,15 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
                               </>
                             )}
                           </span>
+                          {order.is_stale && (
+                            <span
+                              className="badge badge-danger"
+                              style={{ marginTop: '4px', display: 'inline-flex' }}
+                              title={`Đã chờ MISA xác nhận ${order.waiting_hours} giờ. Kiểm tra chứng từ trên AMIS.`}
+                            >
+                              <Clock size={12} /> Quá hạn {order.waiting_hours}h
+                            </span>
+                          )}
                         </td>
                         <td>
                           <span style={{ fontSize: '13px' }}>
@@ -338,7 +435,49 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
                             {isExpanded ? <EyeOff size={16} /> : <Eye size={16} />}
                           </button>
                           
-                          {order.sync_status !== 'synced' && (
+                          {order.order_status !== 3 && order.remaining_amount > 0 && (
+                            <button
+                              className="btn btn-secondary btn-icon"
+                              onClick={() => setQrOrder(order)}
+                              title="QR thanh toán"
+                              style={{ padding: '8px' }}
+                            >
+                              <QrCode size={16} />
+                            </button>
+                          )}
+                          {order.can_edit && onEditOrder && (
+                            <button
+                              className="btn btn-secondary btn-icon"
+                              onClick={() => onEditOrder(order)}
+                              title="Sửa đơn"
+                              style={{ padding: '8px' }}
+                            >
+                              <Pencil size={16} />
+                            </button>
+                          )}
+                          {order.can_edit && (
+                            <button
+                              className="btn btn-secondary btn-icon"
+                              disabled={actionId === order.id}
+                              onClick={() => handleCancel(order)}
+                              title="Huỷ đơn"
+                              style={{ padding: '8px', color: '#ef4444' }}
+                            >
+                              <XCircle size={16} />
+                            </button>
+                          )}
+                          {order.order_status !== 3 && (isWaitingForMisa(order) || order.sync_status === 'failed') && (
+                            <button
+                              className="btn btn-secondary btn-icon"
+                              disabled={actionId === order.id || syncingId === order.id}
+                              onClick={() => handleConfirmMisa(order)}
+                              title="Xác nhận đã có trên MISA (sau khi kiểm tra trên AMIS)"
+                              style={{ padding: '8px', color: '#10b981' }}
+                            >
+                              <BadgeCheck size={16} />
+                            </button>
+                          )}
+                          {order.sync_status !== 'synced' && order.order_status !== 3 && (
                             <button 
                               className="btn btn-primary btn-sm"
                               disabled={syncingId === order.id}
@@ -426,6 +565,28 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
                                   ))}
                                 </tbody>
                               </table>
+
+                              {order.cancel_reason && (
+                                <p style={{ fontSize: '13px', color: '#f87171', marginTop: '12px' }}>
+                                  Lý do huỷ: {order.cancel_reason}
+                                </p>
+                              )}
+
+                              {order.history.length > 0 && (
+                                <>
+                                  <h4 style={{ fontSize: '14px', color: '#818cf8', margin: '16px 0 8px' }}>Lịch sử đơn hàng</h4>
+                                  <ul style={{ listStyle: 'none', padding: 0, margin: 0, fontSize: '12px', color: '#94a3b8', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                    {[...order.history].reverse().map((h, idx) => (
+                                      <li key={idx}>
+                                        <span style={{ color: '#64748b' }}>{new Date(h.at).toLocaleString('vi-VN')}</span>
+                                        {' — '}
+                                        <span style={{ color: '#f1f5f9' }}>{HISTORY_LABELS[h.action] || h.action}</span>
+                                        {h.detail ? `: ${h.detail}` : ''}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -591,6 +752,8 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
           </form>
         </div>
       )}
+
+      {qrOrder && <PaymentQrModal order={qrOrder} onClose={() => setQrOrder(null)} />}
     </div>
   );
 }

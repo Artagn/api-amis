@@ -73,21 +73,25 @@ function Settings({ onConfigSaved }) {
     }
   };
 
+  // Tests the values currently in the form; nothing is saved until "Lưu cấu hình".
   const handleTestConnection = async () => {
+    if (!accessCode || !orgCompanyCode) {
+      setAlertMsg({ type: 'error', text: 'Nhập mã kết nối và mã công ty trước khi kiểm tra.' });
+      return;
+    }
     setTesting(true);
     setAlertMsg({ type: '', text: '' });
     
     try {
       const response = await apiFetch(`/config/test`, {
-        method: 'POST'
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ app_id: appId, access_code: accessCode, org_company_code: orgCompanyCode, env })
       });
       const resData = await response.json();
       
       if (resData.success) {
-        setAlertMsg({ 
-          type: 'success', 
-          text: `Kết nối thành công! Đã xác thực thành công với MISA AMIS. Tìm thấy ${resData.customerCount} khách hàng.` 
-        });
+        setAlertMsg({ type: 'success', text: resData.message || 'Kết nối thành công.' });
       } else {
         setAlertMsg({ 
           type: 'error', 
@@ -264,12 +268,12 @@ function Settings({ onConfigSaved }) {
 
             <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
               <span style={{ background: 'rgba(99,102,241,0.1)', color: '#818cf8', borderRadius: '50%', width: '24px', height: '24px', display: 'inline-flex', alignItems: 'center', justifySelf: 'center', justifyContent: 'center', flexShrink: 0, fontWeight: 'bold', fontSize: '12px' }}>3</span>
-              <p>Điền các tham số trên và <strong>Mã domain công ty</strong> vào bảng cấu hình bên cạnh rồi nhấn <strong>Lưu cấu hình</strong>.</p>
+              <p>Điền các tham số trên và <strong>Mã domain công ty</strong> vào bảng cấu hình bên cạnh rồi bấm <strong>Kiểm tra kết nối</strong>. Hệ thống thử ngay với thông tin đang nhập, <strong>chưa lưu</strong> gì.</p>
             </div>
 
             <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
               <span style={{ background: 'rgba(99,102,241,0.1)', color: '#818cf8', borderRadius: '50%', width: '24px', height: '24px', display: 'inline-flex', alignItems: 'center', justifySelf: 'center', justifyContent: 'center', flexShrink: 0, fontWeight: 'bold', fontSize: '12px' }}>4</span>
-              <p>Bấm nút <strong>Kiểm tra kết nối</strong> để xác nhận rằng hệ thống đã liên lạc thông suốt với MISA. Nếu có lỗi, thông báo lỗi cụ thể từ MISA sẽ hiển thị để bạn dễ dàng sửa đổi.</p>
+              <p>Kết nối thành công thì bấm <strong>Lưu cấu hình</strong> để áp dụng. Nếu thất bại, cấu hình đang dùng vẫn giữ nguyên; sửa lại thông tin rồi kiểm tra lần nữa.</p>
             </div>
           </div>
         </div>

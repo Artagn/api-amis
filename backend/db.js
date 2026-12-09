@@ -141,8 +141,14 @@ const DEFAULT_DB = {
     expired_time: '',
     expired_time_ticks: 0
   },
-  orders: []
+  orders: [],
+  // Payment reconciliation
+  bank_accounts: [],
+  bank_transactions: [],
+  statement_batches: []
 };
+
+const ARRAY_COLLECTIONS = ['orders', 'bank_accounts', 'bank_transactions', 'statement_batches'];
 
 export class DbCorruptedError extends Error {
   constructor(message, backupFile) {
@@ -188,8 +194,10 @@ function rawRead() {
     if (!db || typeof db !== 'object' || Array.isArray(db)) {
       throw new Error('root value is not an object');
     }
-    if (db.orders !== undefined && !Array.isArray(db.orders)) {
-      throw new Error('"orders" is not an array');
+    for (const name of ARRAY_COLLECTIONS) {
+      if (db[name] !== undefined && !Array.isArray(db[name])) {
+        throw new Error(`"${name}" is not an array`);
+      }
     }
   } catch (error) {
     handleCorruptDb(error);
@@ -226,7 +234,10 @@ function rawRead() {
   return {
     config: { ...DEFAULT_DB.config, ...db.config },
     auth: { ...DEFAULT_DB.auth, ...db.auth },
-    orders: db.orders || []
+    orders: db.orders || [],
+    bank_accounts: db.bank_accounts || [],
+    bank_transactions: db.bank_transactions || [],
+    statement_batches: db.statement_batches || []
   };
 }
 
