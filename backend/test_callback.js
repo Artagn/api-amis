@@ -1,19 +1,20 @@
-// Integration tests against a RUNNING backend (started from this folder so both
-// processes share backend/.env). Requires CRM_API_KEY and MISA_CALLBACK_SECRET.
+// Webhook/callback integration tests. Self-contained: starts the real server
+// in-process, on a random port, inside an isolated temp directory (never touches
+// the real crm_db.json / .env, and needs no running server). Usage: node test_callback.js
+// Runs in an isolated temp directory (see test_isolate.js); must stay the first import.
+import './test_isolate.js';
 import axios from 'axios';
 import crypto from 'crypto';
-import dotenv from 'dotenv';
 
-dotenv.config();
+const API_KEY = 'test-api-key';
+const CALLBACK_SECRET = 'test-callback-secret';
+process.env.PORT = '0';
+process.env.CRM_API_KEY = API_KEY;
+process.env.MISA_CALLBACK_SECRET = CALLBACK_SECRET;
 
-const BASE_URL = process.env.TEST_BASE_URL || 'http://localhost:5000/api';
-const API_KEY = process.env.CRM_API_KEY;
-const CALLBACK_SECRET = process.env.MISA_CALLBACK_SECRET;
-
-if (!API_KEY || !CALLBACK_SECRET) {
-  console.error('CRM_API_KEY and MISA_CALLBACK_SECRET must be set (in backend/.env) to run these tests.');
-  process.exit(1);
-}
+const { startedServer } = await import('./server.js');
+const server = await startedServer;
+const BASE_URL = `http://127.0.0.1:${server.address().port}/api`;
 
 // All non-webhook calls are authenticated with the API key
 axios.defaults.headers.common['X-API-Key'] = API_KEY;
@@ -56,8 +57,8 @@ async function runTests() {
   console.log('====================================================');
 
   try {
-    // Callback security no longer depends on the `env` stored in the DB,
-    // so the tests do not touch the server configuration at all.
+    // A saved config (without access_code, so no MISA call is made) lets test 5.4 run
+    await axios.post(`${BASE_URL}/config`, { app_id: 'test-app', org_company_code: 'test-org', env: 'prod' });
 
     // 1. Create a clean test order
     console.log('\n[Prep] Creating a mock order for callback verification...');
@@ -355,6 +356,7 @@ async function runTests() {
       console.error('Server response:', error.response.data);
     }
   }
+  server.close();
   process.exit(failures === 0 ? 0 : 1);
 }
 

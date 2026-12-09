@@ -1,3 +1,5 @@
+// Runs in an isolated temp directory (see test_isolate.js); must stay the first import.
+import './test_isolate.js';
 import { getDb, saveDb, updateDb, encrypt, decrypt, DbCorruptedError } from './db.js';
 import fs from 'fs';
 import path from 'path';
@@ -113,13 +115,6 @@ async function runTests() {
   
   console.log('\n--- ALL DATABASE TESTS PASSED SUCCESSFULLY! ---');
   
-  // Cleanup test database file
-  if (fs.existsSync('crm_db.json')) {
-    fs.unlinkSync('crm_db.json');
-  }
-  if (fs.existsSync('.env')) {
-    fs.unlinkSync('.env');
-  }
 }
 
 runTests().catch(err => {

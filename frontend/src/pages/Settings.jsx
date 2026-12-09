@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Settings as SettingsIcon, Save, Key, RefreshCw, CheckCircle, AlertTriangle } from 'lucide-react';
 
 import { apiFetch } from '../api';
@@ -16,29 +16,28 @@ function Settings({ onConfigSaved }) {
   // Alert states
   const [alertMsg, setAlertMsg] = useState({ type: '', text: '' });
 
-  useEffect(() => {
-    fetchConfig();
-  }, []);
 
-  const fetchConfig = async () => {
-    setLoading(true);
-    setAlertMsg({ type: '', text: '' });
-    try {
-      const response = await apiFetch(`/config`);
-      const resData = await response.json();
-      if (resData.success && resData.data) {
+  // Load the saved configuration on mount (`loading` starts as true)
+  useEffect(() => {
+    let active = true;
+    apiFetch('/config')
+      .then((response) => response.json())
+      .then((resData) => {
+        if (!active || !resData.success || !resData.data) return;
         setAppId(resData.data.app_id || '');
         setAccessCode(resData.data.access_code || '');
         setOrgCompanyCode(resData.data.org_company_code || '');
         setEnv(resData.data.env || 'test');
-      }
-    } catch (err) {
-      console.error(err);
-      setAlertMsg({ type: 'error', text: 'Không thể tải cấu hình kết nối từ server backend.' });
-    } finally {
-      setLoading(false);
-    }
-  };
+      })
+      .catch((err) => {
+        console.error(err);
+        if (active) setAlertMsg({ type: 'error', text: 'Không thể tải cấu hình kết nối từ server backend.' });
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
 
   const handleSave = async (e) => {
     e.preventDefault();

@@ -1,14 +1,11 @@
 // Self-contained tests for the MISA sync flow, with MISA mocked (no network).
 // Runs the real server in an isolated temporary directory, so it never touches
 // the real crm_db.json or .env. Usage: node test_sync.js
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+// Runs in an isolated temp directory (see test_isolate.js); must stay the first import.
+import './test_isolate.js';
 import crypto from 'crypto';
 import axios from 'axios';
 
-const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-test-sync-'));
-process.chdir(workDir);
 process.env.PORT = '0';
 process.env.CRM_API_KEY = 'test-api-key';
 process.env.MISA_CALLBACK_SECRET = 'test-callback-secret';
@@ -172,6 +169,4 @@ try {
 
 console.log(failures === 0 ? '\nALL SYNC TESTS PASSED' : `\n${failures} CHECK(S) FAILED`);
 server.close();
-process.chdir(os.tmpdir());
-fs.rmSync(workDir, { recursive: true, force: true });
 process.exit(failures === 0 ? 0 : 1);

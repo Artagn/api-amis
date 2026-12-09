@@ -8,12 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `README.md` ở thư mục gốc (cài đặt, cấu hình, kiểm thử) và CI GitHub Actions (test backend, lint + build frontend).
+- `npm test` cho backend. Các test chạy trong thư mục tạm riêng (`test_isolate.js`): không còn xoá `crm_db.json`/`.env` thật, `test_callback.js` không cần server chạy sẵn.
 - `backend/test_sync.js`: test tự chứa (mock MISA, chạy trong thư mục tạm) cho luồng đồng bộ, làm mới token, tổng tiền và chữ ký body gốc.
 
 ### Security
 - Mọi endpoint `/api/*` (trừ webhook MISA) yêu cầu header `X-API-Key` (`CRM_API_KEY`, tự sinh vào `.env`); CORS giới hạn theo `CORS_ORIGINS`.
 - `POST /api/callback` luôn bắt buộc chữ ký HMAC với `MISA_CALLBACK_SECRET`, không còn phụ thuộc `env` lưu trong DB (trước đây có thể đổi `env` sang `test` qua API để gửi callback không chữ ký). Bỏ log chữ ký tính được và toàn bộ payload.
 - Simulation Panel chuyển sang endpoint có xác thực `POST /api/orders/:id/simulate-callback`.
+
+### Changed
+- `misaClient.js`: gộp 5 vòng lặp phân trang gần giống nhau thành `fetchAllPages`. Khách hàng và nhân viên dùng chung một lần tải danh sách đối tượng (`getAccountObjects`). Cache MISA, vật tư và tồn kho được tải song song.
+- Frontend: hết toàn bộ lỗi ESLint (15 lỗi): bỏ import thừa, khai báo hàm trước khi effect dùng, thay các effect chỉ để suy ra state bằng event handler, tải dữ liệu lúc mount bằng promise có huỷ khi unmount.
+- Link trong tài liệu chuyển từ `file:///d:/...` sang đường dẫn tương đối, sửa các anchor sai.
 
 ### Fixed
 - Chặn gửi trùng đơn hàng sang MISA: không gửi lại đơn đã `synced`; đơn đã gửi đang chờ xác nhận chỉ gửi lại khi `force: true` (UI hỏi xác nhận); khóa theo từng đơn cho các yêu cầu đồng thời.
@@ -38,9 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Khởi tạo cấu trúc tài liệu dự án bao gồm:
-  - [OVERVIEW.md](file:///d:/ONB App/API AMIS/OVERVIEW.md): Tổng quan dự án, kiến trúc hệ thống và bản đồ chỉ dẫn.
-  - [CONTINUITY.md](file:///d:/ONB App/API AMIS/CONTINUITY.md): Mô tả kỹ thuật chi tiết, tham chiếu API MISA AMIS và cấu trúc thư mục.
-  - [DECISIONS.md](file:///d:/ONB App/API AMIS/DECISIONS.md): Ghi nhận các quyết định thiết kế kiến trúc hệ thống và đánh giá trade-off.
-  - [CHANGELOG.md](file:///d:/ONB App/API AMIS/CHANGELOG.md): Nhật ký thay đổi hệ thống.
+  - [OVERVIEW.md](OVERVIEW.md): Tổng quan dự án, kiến trúc hệ thống và bản đồ chỉ dẫn.
+  - [CONTINUITY.md](CONTINUITY.md): Mô tả kỹ thuật chi tiết, tham chiếu API MISA AMIS và cấu trúc thư mục.
+  - [DECISIONS.md](DECISIONS.md): Ghi nhận các quyết định thiết kế kiến trúc hệ thống và đánh giá trade-off.
+  - [CHANGELOG.md](CHANGELOG.md): Nhật ký thay đổi hệ thống.
 - Thiết lập kế hoạch triển khai chi tiết cho các cấu phần backend và frontend.
 

@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { RefreshCw, Search, Send, AlertTriangle, CheckCircle, HelpCircle, Eye, EyeOff } from 'lucide-react';
+import { Fragment, useState, useEffect } from 'react';
+import { RefreshCw, Search, Send, AlertTriangle, CheckCircle, Eye, EyeOff } from 'lucide-react';
 
 import { apiFetch } from '../api';
 
@@ -34,29 +34,29 @@ function Orders() {
   const [simOrderStatus, setSimOrderStatus] = useState('1');
   const [simItemQuantities, setSimItemQuantities] = useState({}); // item_id -> quantity_delivered
 
-  useEffect(() => {
-    fetchOrders();
-  }, []);
 
-  // When selected simulation order changes, pre-fill item list and MisaRefId
-  useEffect(() => {
-    if (simOrderId) {
-      const selectedOrder = orders.find(o => o.id === simOrderId);
-      if (selectedOrder) {
-        setSimMisaRefId(selectedOrder.misa_refid || 'misa-' + Math.random().toString(36).substr(2, 9));
-        const initialQtys = {};
-        selectedOrder.items.forEach(item => {
-          initialQtys[item.item_id] = item.quantity_delivered || 0;
-        });
-        setSimItemQuantities(initialQtys);
-        setSimOrderStatus(selectedOrder.order_status !== undefined ? String(selectedOrder.order_status) : '1');
-      }
-    }
-  }, [simOrderId, orders]);
+  // When the simulation order is selected, pre-fill item list and MisaRefId
+  const handleSimOrderChange = (orderId) => {
+    setSimOrderId(orderId);
+    const selectedOrder = orders.find(o => o.id === orderId);
+    if (!selectedOrder) return;
+    setSimMisaRefId(selectedOrder.misa_refid || 'misa-' + Math.random().toString(36).slice(2, 11));
+    const initialQtys = {};
+    selectedOrder.items.forEach(item => {
+      initialQtys[item.item_id] = item.quantity_delivered || 0;
+    });
+    setSimItemQuantities(initialQtys);
+    setSimOrderStatus(selectedOrder.order_status !== undefined ? String(selectedOrder.order_status) : '1');
+  };
 
-  const fetchOrders = async () => {
+  // Reload with spinner (refresh button, after sync / simulation)
+  const fetchOrders = () => {
     setLoading(true);
     setError('');
+    return loadOrders();
+  };
+
+  const loadOrders = async () => {
     try {
       const response = await apiFetch(`/orders`);
       const resData = await response.json();
@@ -72,6 +72,10 @@ function Orders() {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    loadOrders();
+  }, []);
 
   const handleSync = async (orderId, force = false) => {
     setSyncingId(orderId);
@@ -268,7 +272,7 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
                   const isExpanded = expandedOrderId === order.id;
                   
                   return (
-                    <React.Fragment key={order.id}>
+                    <Fragment key={order.id}>
                       <tr>
                         <td style={{ fontWeight: 600 }}>{order.order_code}</td>
                         <td>
@@ -426,7 +430,7 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
                           </td>
                         </tr>
                       )}
-                    </React.Fragment>
+                    </Fragment>
                   );
                 })}
               </tbody>
@@ -450,7 +454,7 @@ Chỉ gửi lại nếu bạn chắc chắn MISA chưa nhận được đơn. V�
                 <select 
                   className="form-control form-select"
                   value={simOrderId}
-                  onChange={(e) => setSimOrderId(e.target.value)}
+                  onChange={(e) => handleSimOrderChange(e.target.value)}
                   required
                 >
                   <option value="">-- Chọn đơn hàng giả lập --</option>

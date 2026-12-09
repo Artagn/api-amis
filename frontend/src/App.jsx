@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { LayoutDashboard, FilePlus, ClipboardList, Settings as SettingsIcon, AlertTriangle, CheckCircle, Key } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { LayoutDashboard, FilePlus, ClipboardList, Settings as SettingsIcon, AlertTriangle, Key } from 'lucide-react';
 
 import Dashboard from './pages/Dashboard';
 import CreateOrder from './pages/CreateOrder';
@@ -47,10 +47,6 @@ function App() {
     return () => window.removeEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
   }, []);
 
-  // Check if connection credentials are set on mount
-  useEffect(() => {
-    checkConnectionStatus();
-  }, [currentPage]); // recheck when switching pages in case config updated
 
   const handleApiKeySubmit = (key) => {
     setApiKey(key);
@@ -81,6 +77,11 @@ function App() {
       setLoadingConfig(false);
     }
   };
+
+  // Check if connection credentials are set on mount
+  useEffect(() => {
+    checkConnectionStatus();
+  }, [currentPage]); // recheck when switching pages in case config updated
 
   const renderPage = () => {
     if (needsApiKey) {

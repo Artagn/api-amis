@@ -4,7 +4,8 @@
   "type": "module",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node test_db.js && node test_stampede.js && node test_sync.js && node test_callback.js"
   },
   "dependencies": {
     "express": "^4.19.2",
@@ -12,5 +13,8 @@
     "dotenv": "^16.4.5",
     "axios": "^1.7.2",
     "uuid": "^9.0.1"
+  },
+  "engines": {
+    "node": ">=20.19"
   }
 }

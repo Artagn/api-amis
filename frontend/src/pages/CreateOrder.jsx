@@ -1,7 +1,31 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Plus, Trash, FileText, Send, AlertTriangle, ArrowLeft } from 'lucide-react';
 
 import { apiFetch } from '../api';
+
+// Default order code: DH-yyMMdd-xxxx
+function generateOrderCode() {
+  const dateStr = new Date().toISOString().slice(2, 10).replace(/-/g, '');
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  return `DH-${dateStr}-${rand}`;
+}
+
+const getJson = async (path) => (await apiFetch(path)).json();
+
+// Customers & inventory bypass the backend cache to get real-time stock levels.
+// Customers are loaded first: that reload also refreshes the employees cache.
+async function fetchMasterData() {
+  const [custData, invData] = await Promise.all([
+    getJson('/customers?reload=true'),
+    getJson('/inventory?reload=true')
+  ]);
+  const [empData, ptData, whData] = await Promise.all([
+    getJson('/employees'),
+    getJson('/payment-terms'),
+    getJson('/warehouses')
+  ]);
+  return { custData, invData, empData, ptData, whData };
+}
 
 function CreateOrder({ setCurrentPage }) {
   // Master lists loaded from MISA
@@ -16,7 +40,7 @@ function CreateOrder({ setCurrentPage }) {
   const [error, setError] = useState('');
   
   // Order state
-  const [orderCode, setOrderCode] = useState('');
+  const [orderCode, setOrderCode] = useState(generateOrderCode);
   const [orderDate, setOrderDate] = useState(new Date().toISOString().split('T')[0]);
   const [deliveryDate, setDeliveryDate] = useState('');
   
@@ -32,63 +56,39 @@ function CreateOrder({ setCurrentPage }) {
   ]);
   const [syncImmediately, setSyncImmediately] = useState(true);
 
-  // Load fresh master lists on mount
-  useEffect(() => {
-    // Generate default order code
-    const dateStr = new Date().toISOString().slice(2,10).replace(/-/g, '');
-    const rand = Math.floor(1000 + Math.random() * 9000);
-    setOrderCode(`DH-${dateStr}-${rand}`);
-    
-    loadMasterData();
-  }, []);
-
   // When payment term changes, set the default due days
-  useEffect(() => {
-    if (selectedPaymentTermId) {
-      const selectedTerm = paymentTerms.find(p => p.payment_term_id === selectedPaymentTermId);
-      if (selectedTerm && selectedTerm.due_day !== undefined) {
-        setDueDay(selectedTerm.due_day);
-      }
-    }
-  }, [selectedPaymentTermId, paymentTerms]);
-
-  const loadMasterData = async () => {
-    setLoading(true);
-    setError('');
-    try {
-      // Fetch customers & inventory, bypassing cache to get real-time stock levels
-      const custRes = await apiFetch(`/customers?reload=true`);
-      const custData = await custRes.json();
-      
-      const invRes = await apiFetch(`/inventory?reload=true`);
-      const invData = await invRes.json();
-      
-      // Fetch employees, payment terms, warehouses
-      const empRes = await apiFetch(`/employees`);
-      const empData = await empRes.json();
-      
-      const ptRes = await apiFetch(`/payment-terms`);
-      const ptData = await ptRes.json();
-      
-      const whRes = await apiFetch(`/warehouses`);
-      const whData = await whRes.json();
-      
-      if (custData.success) setCustomers(custData.data);
-      if (invData.success) setInventory(invData.data);
-      if (empData.success) setEmployees(empData.data);
-      if (ptData.success) setPaymentTerms(ptData.data);
-      if (whData.success) setWarehouses(whData.data);
-      
-      if (!custData.success || !invData.success) {
-        setError('Không thể lấy đầy đủ danh mục từ MISA. Vui lòng cấu hình kết nối trong Cài đặt.');
-      }
-    } catch (err) {
-      console.error(err);
-      setError('Lỗi kết nối với backend server.');
-    } finally {
-      setLoading(false);
+  const handlePaymentTermChange = (paymentTermId) => {
+    setSelectedPaymentTermId(paymentTermId);
+    const selectedTerm = paymentTerms.find(p => p.payment_term_id === paymentTermId);
+    if (selectedTerm && selectedTerm.due_day !== undefined) {
+      setDueDay(selectedTerm.due_day);
     }
   };
+
+  // Load fresh master lists on mount (`loading` starts as true, `error` empty)
+  useEffect(() => {
+    let active = true;
+    fetchMasterData()
+      .then(({ custData, invData, empData, ptData, whData }) => {
+        if (!active) return;
+        if (custData.success) setCustomers(custData.data);
+        if (invData.success) setInventory(invData.data);
+        if (empData.success) setEmployees(empData.data);
+        if (ptData.success) setPaymentTerms(ptData.data);
+        if (whData.success) setWarehouses(whData.data);
+        if (!custData.success || !invData.success) {
+          setError('Không thể lấy đầy đủ danh mục từ MISA. Vui lòng cấu hình kết nối trong Cài đặt.');
+        }
+      })
+      .catch((err) => {
+        console.error(err);
+        if (active) setError('Lỗi kết nối với backend server.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
 
   const handleAddItem = () => {
     setOrderItems([...orderItems, { item_id: '', stock_id: '', quantity: 1, price: 0, discount_type: 'none', discount_value: 0 }]);
@@ -415,7 +415,7 @@ function CreateOrder({ setCurrentPage }) {
                 <select 
                   className="form-control form-select" 
                   value={selectedPaymentTermId} 
-                  onChange={(e) => setSelectedPaymentTermId(e.target.value)}
+                  onChange={(e) => handlePaymentTermChange(e.target.value)}
                 >
                   <option value="">-- Chọn điều khoản --</option>
                   {paymentTerms.map(p => (

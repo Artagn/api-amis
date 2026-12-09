@@ -1,3 +1,5 @@
+// Runs in an isolated temp directory (see test_isolate.js); must stay the first import.
+import './test_isolate.js';
 import { getAccessToken, getDotNetTicks, performConnect } from './misaClient.js';
 import { 
   getDb, 
@@ -152,13 +154,6 @@ async function runTests() {
 
   console.log('\n--- ALL VERIFICATION TESTS PASSED SUCCESSFULLY! ---');
 
-  // Cleanup files
-  if (fs.existsSync('crm_db.json')) {
-    fs.unlinkSync('crm_db.json');
-  }
-  if (fs.existsSync('.env')) {
-    fs.unlinkSync('.env');
-  }
 }
 
 runTests().catch(err => {

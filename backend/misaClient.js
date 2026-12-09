@@ -154,303 +154,105 @@ export async function misaPost(url, payload, timeout) {
 }
 
 
-// Fetch all customers (automatic pagination loop with infinite guard)
+const PAGE_SIZE = 100;
+const MAX_PAGES = 100; // guard against endless paging (max 10,000 records per list)
+
+const DATA_TYPE = {
+  ACCOUNT_OBJECT: 1, // Đối tượng: khách hàng, nhà cung cấp, nhân viên
+  INVENTORY_ITEM: 2, // Vật tư hàng hóa
+  STOCK: 3,          // Kho
+  PAYMENT_TERM: 11   // Điều khoản thanh toán
+};
+
+/**
+ * Fetch every page of a MISA list endpoint.
+ * @param {string} url        full endpoint URL
+ * @param {(skip:number, take:number) => object} buildPayload  request body for one page
+ * @param {string} label      used in logs and error messages
+ */
+async function fetchAllPages(url, buildPayload, label) {
+  const records = [];
+  for (let page = 1, skip = 0; ; page++, skip += PAGE_SIZE) {
+    if (page > MAX_PAGES) {
+      console.warn(`[MISA Client] Paging guard triggered for ${label}: stopped at ${MAX_PAGES} pages.`);
+      break;
+    }
+
+    const response = await misaPost(url, buildPayload(skip, PAGE_SIZE), 15000);
+    if (!response.data || !response.data.Success) {
+      throw new Error(`Failed to fetch ${label}: ${response.data?.ErrorMessage || 'Unknown error'}`);
+    }
+
+    const pageRecords = JSON.parse(response.data.Data) || [];
+    records.push(...pageRecords);
+    if (pageRecords.length < PAGE_SIZE) break;
+  }
+  console.log(`[MISA Client] Fetched ${records.length} ${label}.`);
+  return records;
+}
+
+// One get_dictionary list (data_type: see DATA_TYPE)
+async function fetchDictionary(dataType, label) {
+  const db = await getDb();
+  const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/get_dictionary`;
+  return fetchAllPages(url, (skip, take) => ({
+    data_type: dataType,
+    branch_id: null,
+    skip,
+    take,
+    app_id: db.config.app_id || '',
+    last_sync_time: null
+  }), label);
+}
+
+/**
+ * Customers and employees come from the same account-object list; fetch it once
+ * and split it, instead of downloading the whole list twice.
+ */
+export async function getAccountObjects() {
+  const objects = await fetchDictionary(DATA_TYPE.ACCOUNT_OBJECT, 'account objects');
+  return {
+    customers: objects.filter(item => item.is_customer === true),
+    employees: objects.filter(item => item.is_employee === true)
+  };
+}
+
 export async function getCustomers() {
-  const db = await getDb();
-  const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/get_dictionary`;
-  
-  let customers = [];
-  let skip = 0;
-  const take = 100;
-  let hasMore = true;
-  let pageCount = 0;
-  const MAX_PAGES = 100; // Guard for infinite loop (max 10,000 customers)
-
-  console.log('[MISA Client] Fetching customers...');
-
-  while (hasMore) {
-    pageCount++;
-    if (pageCount > MAX_PAGES) {
-      console.warn(`[MISA Client] Infinite loop guard triggered! Stopped at ${MAX_PAGES} pages.`);
-      break;
-    }
-
-    const payload = {
-      data_type: 1, // 1: Đối tượng (account_object)
-      branch_id: null,
-      skip,
-      take,
-      app_id: db.config.app_id || '',
-      last_sync_time: null
-    };
-
-    const response = await misaPost(url, payload, 15000);
-
-    if (!response.data || !response.data.Success) {
-      throw new Error(`Failed to fetch customers: ${response.data?.ErrorMessage || 'Unknown error'}`);
-    }
-
-    const dataList = JSON.parse(response.data.Data) || [];
-    
-    // Filter only customers
-    const pageCustomers = dataList.filter(item => item.is_customer === true);
-    customers.push(...pageCustomers);
-
-    console.log(`[MISA Client] Customers page ${pageCount} (skip: ${skip}, fetched: ${dataList.length}, customers: ${pageCustomers.length})`);
-
-    if (dataList.length < take) {
-      hasMore = false;
-    } else {
-      skip += take;
-    }
-  }
-
-  console.log(`[MISA Client] Total customers fetched: ${customers.length}`);
-  return customers;
+  return (await getAccountObjects()).customers;
 }
 
-// Fetch all employees (data_type: 1 filtered by is_employee === true)
 export async function getEmployees() {
-  const db = await getDb();
-  const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/get_dictionary`;
-  
-  let employees = [];
-  let skip = 0;
-  const take = 100;
-  let hasMore = true;
-  let pageCount = 0;
-  const MAX_PAGES = 100; // Guard
-
-  console.log('[MISA Client] Fetching employees...');
-
-  while (hasMore) {
-    pageCount++;
-    if (pageCount > MAX_PAGES) {
-      console.warn(`[MISA Client] Infinite loop guard triggered! Stopped at ${MAX_PAGES} pages.`);
-      break;
-    }
-
-    const payload = {
-      data_type: 1, // 1: Đối tượng (account_object)
-      branch_id: null,
-      skip,
-      take,
-      app_id: db.config.app_id || '',
-      last_sync_time: null
-    };
-
-    const response = await misaPost(url, payload, 15000);
-
-    if (!response.data || !response.data.Success) {
-      throw new Error(`Failed to fetch employees: ${response.data?.ErrorMessage || 'Unknown error'}`);
-    }
-
-    const dataList = JSON.parse(response.data.Data) || [];
-    
-    // Filter only employees
-    const pageEmployees = dataList.filter(item => item.is_employee === true);
-    employees.push(...pageEmployees);
-
-    console.log(`[MISA Client] Employees page ${pageCount} (skip: ${skip}, fetched: ${dataList.length}, employees: ${pageEmployees.length})`);
-
-    if (dataList.length < take) {
-      hasMore = false;
-    } else {
-      skip += take;
-    }
-  }
-
-  console.log(`[MISA Client] Total employees fetched: ${employees.length}`);
-  return employees;
+  return (await getAccountObjects()).employees;
 }
 
-// Fetch all payment terms (data_type: 11)
 export async function getPaymentTerms() {
-  const db = await getDb();
-  const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/get_dictionary`;
-  
-  let paymentTerms = [];
-  let skip = 0;
-  const take = 100;
-  let hasMore = true;
-  let pageCount = 0;
-  const MAX_PAGES = 100;
-
-  console.log('[MISA Client] Fetching payment terms...');
-
-  while (hasMore) {
-    pageCount++;
-    if (pageCount > MAX_PAGES) {
-      break;
-    }
-
-    const payload = {
-      data_type: 11, // 11: Điều khoản thanh toán
-      branch_id: null,
-      skip,
-      take,
-      app_id: db.config.app_id || '',
-      last_sync_time: null
-    };
-
-    const response = await misaPost(url, payload, 15000);
-
-    if (!response.data || !response.data.Success) {
-      throw new Error(`Failed to fetch payment terms: ${response.data?.ErrorMessage || 'Unknown error'}`);
-    }
-
-    const dataList = JSON.parse(response.data.Data) || [];
-    paymentTerms.push(...dataList);
-
-    if (dataList.length < take) {
-      hasMore = false;
-    } else {
-      skip += take;
-    }
-  }
-
-  console.log(`[MISA Client] Total payment terms fetched: ${paymentTerms.length}`);
-  return paymentTerms;
+  return fetchDictionary(DATA_TYPE.PAYMENT_TERM, 'payment terms');
 }
 
-// Fetch all warehouses (data_type: 3)
 export async function getWarehouses() {
-  const db = await getDb();
-  const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/get_dictionary`;
-  
-  let warehouses = [];
-  let skip = 0;
-  const take = 100;
-  let hasMore = true;
-  let pageCount = 0;
-  const MAX_PAGES = 100;
-
-  console.log('[MISA Client] Fetching warehouses...');
-
-  while (hasMore) {
-    pageCount++;
-    if (pageCount > MAX_PAGES) {
-      break;
-    }
-
-    const payload = {
-      data_type: 3, // 3: Kho
-      branch_id: null,
-      skip,
-      take,
-      app_id: db.config.app_id || '',
-      last_sync_time: null
-    };
-
-    const response = await misaPost(url, payload, 15000);
-
-    if (!response.data || !response.data.Success) {
-      throw new Error(`Failed to fetch warehouses: ${response.data?.ErrorMessage || 'Unknown error'}`);
-    }
-
-    const dataList = JSON.parse(response.data.Data) || [];
-    warehouses.push(...dataList);
-
-    if (dataList.length < take) {
-      hasMore = false;
-    } else {
-      skip += take;
-    }
-  }
-
-  console.log(`[MISA Client] Total warehouses fetched: ${warehouses.length}`);
-  return warehouses;
+  return fetchDictionary(DATA_TYPE.STOCK, 'warehouses');
 }
 
-
-// Fetch all inventory items combined with stock levels (with page loop guards)
-export async function getInventory() {
+async function getStockBalances() {
   const db = await getDb();
-  const baseUrl = getBaseUrl(db.config.env);
-  
-  // 1. Fetch inventory items
-  let items = [];
-  let skip = 0;
-  const take = 100;
-  let hasMore = true;
-  let pageCount = 0;
-  const MAX_PAGES = 100; // Guard for infinite loop
+  const url = `${getBaseUrl(db.config.env)}/apir/sync/actopen/get_list_inventory_balance`;
+  return fetchAllPages(url, (skip, take) => ({
+    app_id: db.config.app_id || '',
+    org_company_code: db.config.org_company_code,
+    stock_id: null,
+    branch_id: null,
+    skip,
+    take,
+    last_sync_time: null
+  }), 'stock balances');
+}
 
-  console.log('[MISA Client] Fetching inventory items...');
-
-  const itemUrl = `${baseUrl}/apir/sync/actopen/get_dictionary`;
-  while (hasMore) {
-    pageCount++;
-    if (pageCount > MAX_PAGES) {
-      console.warn(`[MISA Client] Infinite loop guard triggered on inventory! Stopped at ${MAX_PAGES} pages.`);
-      break;
-    }
-
-    const payload = {
-      data_type: 2, // 2: Vật tư (inventory_item)
-      branch_id: null,
-      skip,
-      take,
-      app_id: db.config.app_id || '',
-      last_sync_time: null
-    };
-
-    const response = await misaPost(itemUrl, payload, 15000);
-
-    if (!response.data || !response.data.Success) {
-      throw new Error(`Failed to fetch inventory items: ${response.data?.ErrorMessage || 'Unknown error'}`);
-    }
-
-    const dataList = JSON.parse(response.data.Data) || [];
-    items.push(...dataList);
-
-    if (dataList.length < take) {
-      hasMore = false;
-    } else {
-      skip += take;
-    }
-  }
-
-  // 2. Fetch stock balances
-  let balances = [];
-  skip = 0;
-  hasMore = true;
-  pageCount = 0;
-  console.log('[MISA Client] Fetching stock balances...');
-
-  const balanceUrl = `${baseUrl}/apir/sync/actopen/get_list_inventory_balance`;
-  while (hasMore) {
-    pageCount++;
-    if (pageCount > MAX_PAGES) {
-      console.warn(`[MISA Client] Infinite loop guard triggered on stock balances! Stopped at ${MAX_PAGES} pages.`);
-      break;
-    }
-
-    const payload = {
-      app_id: db.config.app_id || '',
-      org_company_code: db.config.org_company_code,
-      stock_id: null,
-      branch_id: null,
-      skip,
-      take,
-      last_sync_time: null
-    };
-
-    const response = await misaPost(balanceUrl, payload, 15000);
-
-    if (!response.data || !response.data.Success) {
-      throw new Error(`Failed to fetch stock balances: ${response.data?.ErrorMessage || 'Unknown error'}`);
-    }
-
-    const dataList = JSON.parse(response.data.Data) || [];
-    balances.push(...dataList);
-
-    if (dataList.length < take) {
-      hasMore = false;
-    } else {
-      skip += take;
-    }
-  }
+// Fetch all inventory items combined with stock levels
+export async function getInventory() {
+  const [items, balances] = await Promise.all([
+    fetchDictionary(DATA_TYPE.INVENTORY_ITEM, 'inventory items'),
+    getStockBalances()
+  ]);
 
   // 3. Merge stock balances into inventory items
   const balanceMap = {};

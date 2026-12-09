@@ -3,10 +3,10 @@
 ## Documentation Structure
 | File | Purpose | Read When |
 |---|---|---|
-| [OVERVIEW.md](file:///d:/ONB App/API AMIS/OVERVIEW.md) | Tổng quan hệ thống nhanh (30s) | Bắt đầu tiếp cận dự án |
-| [CONTINUITY.md](file:///d:/ONB App/API AMIS/CONTINUITY.md) | Chi tiết kỹ thuật, API, cấu trúc code | Phát triển, gỡ lỗi (debug), cấu hình |
-| [DECISIONS.md](file:///d:/ONB App/API AMIS/DECISIONS.md) | Lý do đưa ra các quyết định kiến trúc | Thay đổi thiết kế hoặc tối ưu hệ thống |
-| [CHANGELOG.md](file:///d:/ONB App/API AMIS/CHANGELOG.md) | Nhật ký thay đổi qua các phiên bản | Kiểm tra lịch sử cập nhật |
+| [OVERVIEW.md](OVERVIEW.md) | Tổng quan hệ thống nhanh (30s) | Bắt đầu tiếp cận dự án |
+| [CONTINUITY.md](CONTINUITY.md) | Chi tiết kỹ thuật, API, cấu trúc code | Phát triển, gỡ lỗi (debug), cấu hình |
+| [DECISIONS.md](DECISIONS.md) | Lý do đưa ra các quyết định kiến trúc | Thay đổi thiết kế hoặc tối ưu hệ thống |
+| [CHANGELOG.md](CHANGELOG.md) | Nhật ký thay đổi qua các phiên bản | Kiểm tra lịch sử cập nhật |
 
 ## Update Guidelines
 - **Không tạo section theo ngày:** Cập nhật trực tiếp (in-place update) vào các phần tương ứng nếu có sự thay đổi về cấu trúc, logic hoặc thông số cấu hình.
@@ -32,20 +32,20 @@ Quản lý database cục bộ, lưu trữ cấu hình kết nối, xử lý log
 
 | Component | File / Path | Chức năng |
 |---|---|---|
-| **Database Manager** | [db.js](file:///d:/ONB App/API AMIS/backend/db.js) | Đọc/ghi đồng bộ `crm_db.json`, đảm bảo an toàn luồng ghi. |
-| **MISA API Client** | [misaClient.js](file:///d:/ONB App/API AMIS/backend/misaClient.js) | Xử lý OAuth, tự động làm mới token, gọi APIs MISA. |
-| **Server Express** | [server.js](file:///d:/ONB App/API AMIS/backend/server.js) | Định nghĩa REST APIs cho frontend kết nối. |
+| **Database Manager** | [db.js](backend/db.js) | Đọc/ghi đồng bộ `crm_db.json`, đảm bảo an toàn luồng ghi. |
+| **MISA API Client** | [misaClient.js](backend/misaClient.js) | Xử lý OAuth, tự động làm mới token, gọi APIs MISA. |
+| **Server Express** | [server.js](backend/server.js) | Định nghĩa REST APIs cho frontend kết nối. |
 
 ### Frontend (React & Vite)
 Giao diện người dùng SPA hiện đại, sử dụng phong cách Glassmorphism.
 
 | Component | File / Path | Chức năng |
 |---|---|---|
-| **Main Application** | [App.jsx](file:///d:/ONB App/API AMIS/frontend/src/App.jsx) | Điều hướng trang và Layout Sidebar. |
-| **Dashboard** | [Dashboard.jsx](file:///d:/ONB App/API AMIS/frontend/src/pages/Dashboard.jsx) | Trực quan hóa số liệu đơn hàng, cảnh báo tồn kho thấp. |
-| **Tạo Đơn Hàng** | [CreateOrder.jsx](file:///d:/ONB App/API AMIS/frontend/src/pages/CreateOrder.jsx) | Form tạo đơn hàng, tìm kiếm khách hàng & hàng hóa thực tế. |
-| **Danh sách Đơn** | [Orders.jsx](file:///d:/ONB App/API AMIS/frontend/src/pages/Orders.jsx) | Quản lý lịch sử đơn và nút đồng bộ thủ công. |
-| **Cài đặt** | [Settings.jsx](file:///d:/ONB App/API AMIS/frontend/src/pages/Settings.jsx) | Thiết lập kết nối API MISA. |
+| **Main Application** | [App.jsx](frontend/src/App.jsx) | Điều hướng trang và Layout Sidebar. |
+| **Dashboard** | [Dashboard.jsx](frontend/src/pages/Dashboard.jsx) | Trực quan hóa số liệu đơn hàng, cảnh báo tồn kho thấp. |
+| **Tạo Đơn Hàng** | [CreateOrder.jsx](frontend/src/pages/CreateOrder.jsx) | Form tạo đơn hàng, tìm kiếm khách hàng & hàng hóa thực tế. |
+| **Danh sách Đơn** | [Orders.jsx](frontend/src/pages/Orders.jsx) | Quản lý lịch sử đơn và nút đồng bộ thủ công. |
+| **Cài đặt** | [Settings.jsx](frontend/src/pages/Settings.jsx) | Thiết lập kết nối API MISA. |
 
 ---
 
@@ -347,6 +347,13 @@ Cơ sở dữ liệu cục bộ lưu trữ thông tin dưới cấu trúc sau:
 2. Chạy lệnh: `npm install` để cài đặt thư viện React.
 3. Chạy môi trường phát triển: `npm run dev` (Frontend mặc định chạy tại cổng `http://localhost:5173`).
 4. Mở trình duyệt truy cập `http://localhost:5173`.
+
+### Kiểm thử
+- Backend: `npm test` trong `/backend` chạy `test_db.js`, `test_stampede.js`, `test_sync.js`, `test_callback.js`.
+  - Mỗi file import `test_isolate.js` **đầu tiên**: tiến trình chuyển sang một thư mục tạm riêng trước khi `db.js` được nạp, nên test không bao giờ đọc, ghi hay xoá `crm_db.json` / `.env` thật. Thư mục tạm bị xoá khi test kết thúc.
+  - MISA được giả lập (mock `axios.post`). Server chạy ngay trong tiến trình test trên một cổng ngẫu nhiên, nên không cần mạng hay server đang chạy sẵn.
+- Frontend: `npm run lint` và `npm run build` trong `/frontend`.
+- CI: `.github/workflows/ci.yml` chạy các lệnh trên cho mỗi pull request và mỗi lần push lên `master`.
 
 ---
 

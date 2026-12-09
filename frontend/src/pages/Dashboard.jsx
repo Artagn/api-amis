@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { ShoppingBag, CheckCircle, AlertCircle, RefreshCw, ChevronRight, PackageOpen } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { ShoppingBag, CheckCircle, AlertCircle, RefreshCw, PackageOpen } from 'lucide-react';
 
 import { apiFetch } from '../api';
 
@@ -9,13 +9,15 @@ function Dashboard({ setCurrentPage }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    fetchDashboardData();
-  }, []);
 
-  const fetchDashboardData = async () => {
+  // Refresh button: show the spinner, then reload
+  const refreshDashboardData = () => {
     setLoading(true);
     setError('');
+    fetchDashboardData();
+  };
+
+  const fetchDashboardData = async () => {
     try {
       // Fetch orders
       const ordersRes = await apiFetch(`/orders`);
@@ -34,6 +36,10 @@ function Dashboard({ setCurrentPage }) {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    fetchDashboardData();
+  }, []);
 
 
   // Compute stats
@@ -71,7 +77,7 @@ function Dashboard({ setCurrentPage }) {
           <h1 style={{ fontSize: '32px', marginBottom: '4px' }}>Tổng quan CRM</h1>
           <p style={{ color: '#94a3b8' }}>Theo dõi đơn hàng và tồn kho đồng bộ từ MISA AMIS Kế toán.</p>
         </div>
-        <button className="btn btn-secondary" onClick={fetchDashboardData} style={{ display: 'flex', gap: '8px' }}>
+        <button className="btn btn-secondary" onClick={refreshDashboardData} style={{ display: 'flex', gap: '8px' }}>
           <RefreshCw size={16} />
           Làm mới
         </button>

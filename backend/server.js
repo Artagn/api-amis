@@ -2,13 +2,12 @@ import express from 'express';
 import cors from 'cors';
 import crypto from 'crypto';
 import { getDb, updateDb, getOrCreateEnvSecret, DbCorruptedError } from './db.js';
-import { 
-  getCustomers, 
-  getInventory, 
-  syncOrderToMisa, 
-  getEmployees, 
-  getPaymentTerms, 
-  getWarehouses 
+import {
+  getAccountObjects,
+  getInventory,
+  syncOrderToMisa,
+  getPaymentTerms,
+  getWarehouses
 } from './misaClient.js';
 import { validateOrderInput, validateConfigInput, validateCallbackPayload } from './validation.js';
 import { computeLineAmounts, computeOrderTotals } from './orderMath.js';
@@ -95,16 +94,30 @@ async function refreshMisaCache() {
       return;
     }
     console.log('[Background Sync] Refreshing customers, inventory, employees, payment terms, and warehouses caches...');
-    cachedCustomers = await getCustomers();
-    cachedInventory = await getInventory();
-    cachedEmployees = await getEmployees();
-    cachedPaymentTerms = await getPaymentTerms();
-    cachedWarehouses = await getWarehouses();
+    const [accountObjects, inventory, paymentTerms, warehouses] = await Promise.all([
+      getAccountObjects(),
+      getInventory(),
+      getPaymentTerms(),
+      getWarehouses()
+    ]);
+    cachedCustomers = accountObjects.customers;
+    cachedEmployees = accountObjects.employees;
+    cachedInventory = inventory;
+    cachedPaymentTerms = paymentTerms;
+    cachedWarehouses = warehouses;
     lastSyncTime = new Date().toISOString();
     console.log('[Background Sync] Cache refresh completed successfully.');
   } catch (error) {
     console.error('[Background Sync] Error refreshing cache:', error.message);
   }
+}
+
+// Customers and employees come from one MISA list: refresh both caches together
+async function reloadAccountObjects() {
+  const { customers, employees } = await getAccountObjects();
+  cachedCustomers = customers;
+  cachedEmployees = employees;
+  lastSyncTime = new Date().toISOString();
 }
 
 // REST Endpoints
@@ -162,7 +175,7 @@ app.post('/api/config/test', async (req, res) => {
   try {
     console.log('[Server] Testing connection parameters...');
     // Simply fetch customers to verify credentials & endpoints
-    const customers = await getCustomers();
+    const { customers } = await getAccountObjects();
     res.json({ 
       success: true, 
       message: 'Connection test passed! Authenticated and retrieved customers.',
@@ -181,8 +194,7 @@ app.get('/api/customers', async (req, res) => {
   try {
     const forceReload = req.query.reload === 'true';
     if (forceReload || cachedCustomers.length === 0) {
-      cachedCustomers = await getCustomers();
-      lastSyncTime = new Date().toISOString();
+      await reloadAccountObjects();
     }
     res.json({ success: true, data: cachedCustomers, lastSyncTime });
   } catch (error) {
@@ -209,8 +221,7 @@ app.get('/api/employees', async (req, res) => {
   try {
     const forceReload = req.query.reload === 'true';
     if (forceReload || cachedEmployees.length === 0) {
-      cachedEmployees = await getEmployees();
-      lastSyncTime = new Date().toISOString();
+      await reloadAccountObjects();
     }
     res.json({ success: true, data: cachedEmployees, lastSyncTime });
   } catch (error) {
